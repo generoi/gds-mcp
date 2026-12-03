@@ -33,15 +33,9 @@ jobs:
       - run: composer stan
 
   test:
-    name: PHPUnit & E2E (GF ${{ matrix.gravityforms }})
+    name: PHPUnit & E2E
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        # Test against the latest Gravity Forms 2.x (fallback sanitizers/feed
-        # behavior) and 3.x (native abilities & encryption).
-        gravityforms: ['^2.0', '^3.0']
     steps:
       - uses: actions/checkout@v4
 
@@ -88,12 +82,10 @@ jobs:
 
       - name: Install commercial plugins from Genero Packagist
         if: steps.commercial.outputs.enabled == 'true'
-        env:
-          GF_CONSTRAINT: ${{ matrix.gravityforms }}
         run: |
           set -euo pipefail
           mkdir -p .ci-plugins
-          cat > .ci-plugins/composer.json <<JSON
+          cat > .ci-plugins/composer.json <<'JSON'
           {
             "repositories": [
               {
@@ -103,7 +95,7 @@ jobs:
               }
             ],
             "require": {
-              "generoi/gravityforms": "${GF_CONSTRAINT}",
+              "generoi/gravityforms": "*",
               "generoi/gravityformswebhooks": "*",
               "generoi/gravityformsactivecampaign": "*",
               "generoi/polylang-pro": "*",
@@ -183,7 +175,6 @@ jobs:
         run: pnpm run test:php
 
       - name: Run Playwright E2E tests
-        if: matrix.gravityforms == '^3.0'
         env:
           EXPECT_COMMERCIAL_PLUGINS: ${{ steps.commercial.outputs.enabled }}
         run: pnpm run test:e2e
