@@ -57,12 +57,61 @@ final class RestoreSnapshot
         $kind = (string) ($snapshot['kind'] ?? '');
         $data = (array) ($snapshot['data'] ?? []);
 
+        // Verify the caller still holds the capability required for this
+        // mutation: roles and per-object permissions can change between the
+        // original write and the undo.
+        if ($denied = UndoAuthorization::check($kind, $data)) {
+            return $denied;
+        }
+
         // Nothing is undone over changes made since.
         if ($changed = UndoGuard::check($kind, $data)) {
             return $changed;
         }
 
         return self::dispatch($kind, $data);
+    }
+
+    /**
+     * Unserialize a captured meta string without allowing arbitrary PHP class
+     * instantiation (prevents object-injection gadget chains if a snapshot is
+     * tampered with). If any disallowed class became __PHP_Incomplete_Class,
+     * return the raw string instead so WordPress's add_post_meta()/map_deep()
+     * never crashes trying to traverse an incomplete object on PHP 8+.
+     */
+    private static function safeUnserialize(string $value): mixed
+    {
+        if (! is_serialized($value)) {
+            return $value;
+        }
+
+        // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- allowed_classes is explicitly restricted.
+        $decoded = @unserialize(trim($value), ['allowed_classes' => [\stdClass::class]]);
+
+        return self::containsIncompleteClass($decoded) ? $value : $decoded;
+    }
+
+    private static function containsIncompleteClass(mixed $value): bool
+    {
+        if ($value instanceof \__PHP_Incomplete_Class) {
+            return true;
+        }
+        if (is_array($value)) {
+            foreach ($value as $item) {
+                if (self::containsIncompleteClass($item)) {
+                    return true;
+                }
+            }
+        }
+        if ($value instanceof \stdClass) {
+            foreach ((array) $value as $item) {
+                if (self::containsIncompleteClass($item)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -147,7 +196,7 @@ final class RestoreSnapshot
             }
             delete_post_meta($snapshot->id, $key);
             foreach ($values as $value) {
-                add_post_meta($snapshot->id, $key, wp_slash(maybe_unserialize($value)));
+                add_post_meta($snapshot->id, wp_slash((string) $key), wp_slash(self::safeUnserialize($value)));
             }
         }
         // A key added since the snapshot is removed only when the snapshot
@@ -271,7 +320,7 @@ final class RestoreSnapshot
             // plain strings, written back as they are); add_post_meta
             // re-serializes as needed but also unslashes, hence wp_slash().
             foreach ($values as $value) {
-                add_post_meta($snapshot->id, $key, wp_slash($snapshot->serialized ? maybe_unserialize($value) : $value));
+                add_post_meta($snapshot->id, wp_slash((string) $key), wp_slash($snapshot->serialized ? self::safeUnserialize($value) : $value));
             }
         }
 
@@ -289,6 +338,17 @@ final class RestoreSnapshot
         $updated = $snapshot->status !== '' ? wp_update_post(wp_slash($postarr), true) : null;
         if (is_wp_error($updated)) {
             return new WP_Error('restore_failed', "The meta of post {$snapshot->id} was restored, but not its status: ".$updated->get_error_message());
+        }
+
+        // If Yoast SEO meta was restored without a status save, refresh Yoast's
+        // indexable and memoized context so reads and caches see the revert.
+        if ($snapshot->status === '' && defined('WPSEO_VERSION')) {
+            foreach (array_keys($snapshot->metaPrev) as $key) {
+                if (str_starts_with((string) $key, '_yoast_wpseo_')) {
+                    SeoFields::touchPost($snapshot->id);
+                    break;
+                }
+            }
         }
 
         return ['restored' => 'post', 'id' => $snapshot->id];
@@ -533,7 +593,7 @@ final class RestoreSnapshot
         }
         foreach ($snapshot->meta as $key => $values) {
             foreach ($values as $value) {
-                add_term_meta($snapshot->termId, $key, wp_slash(maybe_unserialize($value)));
+                add_term_meta($snapshot->termId, wp_slash((string) $key), wp_slash(self::safeUnserialize($value)));
             }
         }
         if ($snapshot->menu !== null) {
@@ -1035,7 +1095,7 @@ final class RestoreSnapshot
         }
         foreach ($meta as $key => $values) {
             foreach ((array) $values as $value) {
-                add_term_meta($termId, $key, wp_slash(maybe_unserialize($value)));
+                add_term_meta($termId, wp_slash((string) $key), wp_slash(self::safeUnserialize($value)));
             }
         }
     }

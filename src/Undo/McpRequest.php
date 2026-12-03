@@ -38,7 +38,7 @@ final class McpRequest
 
         $routes = [];
         foreach ($adapterClass::instance()->get_servers() as $server) {
-            $routes[] = '/'.$server->get_server_route_namespace().'/'.$server->get_server_route();
+            $routes[] = '/'.trim((string) $server->get_server_route_namespace(), '/').'/'.trim((string) $server->get_server_route(), '/');
         }
 
         return $routes;

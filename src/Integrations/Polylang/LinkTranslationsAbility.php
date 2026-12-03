@@ -114,6 +114,25 @@ final class LinkTranslationsAbility
             }
         }
 
+        // Overwriting a post's translation group can also unlink existing
+        // siblings in other languages; require edit_post on every sibling that
+        // would be dropped or altered before reporting conflicts or mutating.
+        foreach ($normalized as $id) {
+            foreach (pll_get_post_translations($id) as $sibLang => $sibId) {
+                $sibId = (int) $sibId;
+                if ($sibId === $id || (isset($normalized[$sibLang]) && $normalized[$sibLang] === $sibId)) {
+                    continue;
+                }
+                if (! current_user_can('edit_post', $sibId)) {
+                    return new WP_Error(
+                        'forbidden',
+                        sprintf('You do not have permission to unlink sibling post %d from its translation group.', $sibId),
+                        ['status' => 403]
+                    );
+                }
+            }
+        }
+
         // Guard destructive relinks. pll_save_post_translations OVERWRITES the
         // group and pll_set_post_language can strip a post from its current
         // group — both unrevisioned and invisible. Refuse to silently orphan

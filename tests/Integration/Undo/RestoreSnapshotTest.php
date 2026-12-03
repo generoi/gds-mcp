@@ -12,6 +12,12 @@ use GeneroWP\MCP\Undo\Snapshot;
  */
 class RestoreSnapshotTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        wp_set_current_user(self::factory()->user->create(['role' => 'administrator']));
+    }
+
     /**
      * @param  array<string, mixed>|object  $data  Snapshot value object (any class with toArray()) or a raw array.
      */
@@ -52,9 +58,10 @@ class RestoreSnapshotTest extends TestCase
 
     public function test_restore_post_says_when_saving_filtered_the_content(): void
     {
+        $author = self::factory()->user->create(['role' => 'author']);
         wp_set_current_user(self::factory()->user->create(['role' => 'administrator']));
         kses_init();
-        $id = self::factory()->post->create(['post_content' => '<p>Hi</p><script>track()</script>']);
+        $id = self::factory()->post->create(['post_author' => $author, 'post_content' => '<p>Hi</p><script>track()</script>']);
         $before = Snapshot::postFields($id);
         $this->assertStringContainsString('<script>', $before->post['post_content']);
         wp_update_post(['ID' => $id, 'post_content' => 'Changed']);
@@ -63,13 +70,63 @@ class RestoreSnapshotTest extends TestCase
         $this->assertArrayNotHasKey('caveats', $full);
 
         wp_update_post(['ID' => $id, 'post_content' => 'Changed']);
-        wp_set_current_user(self::factory()->user->create(['role' => 'author']));
+        wp_set_current_user($author);
         kses_init();
         $filtered = $this->restore('restore-post', $before);
         kses_remove_filters();
 
         $this->assertStringNotContainsString('<script>', get_post($id)->post_content);
         $this->assertStringContainsString('changed on save', $filtered['caveats'][0] ?? '');
+    }
+
+    public function test_restore_snapshot_enforces_capabilities_for_demoted_or_unauthorized_users(): void
+    {
+        $admin = self::factory()->user->create(['role' => 'administrator']);
+        $author = self::factory()->user->create(['role' => 'author']);
+        $editor = self::factory()->user->create(['role' => 'editor']);
+        wp_set_current_user($admin);
+
+        $postId = self::factory()->post->create(['post_author' => $admin, 'post_title' => 'Before']);
+        $before = Snapshot::postFields($postId);
+        wp_update_post(['ID' => $postId, 'post_title' => 'After']);
+
+        // Author cannot undo another user's post.
+        wp_set_current_user($author);
+        $deniedPost = $this->restore('restore-post', $before);
+        $this->assertWPError($deniedPost);
+        $this->assertSame('forbidden', $deniedPost->get_error_code());
+        $this->assertSame('After', get_post($postId)->post_title);
+
+        // Editor cannot replay admin-domain snapshots (forms, feeds, redirects, strings).
+        wp_set_current_user($editor);
+        foreach (['restore-form', 'restore-feed', 'restore-redirect', 'restore-string'] as $kind) {
+            $denied = $this->restore($kind, []);
+            $this->assertWPError($denied, "{$kind} must require manage_options.");
+            $this->assertSame('forbidden', $denied->get_error_code());
+        }
+
+        // Author cannot replay nav menu snapshots.
+        wp_set_current_user($author);
+        $deniedMenu = $this->restore('restore-menu-order', ['orders' => []]);
+        $this->assertWPError($deniedMenu);
+        $this->assertSame('forbidden', $deniedMenu->get_error_code());
+    }
+
+    public function test_restore_post_does_not_instantiate_arbitrary_classes_from_meta(): void
+    {
+        $id = self::factory()->post->create();
+        $before = Snapshot::postFields($id)->toArray();
+        $before['meta']['crafted_obj'] = ['O:17:"DateTimeImmutable":0:{}'];
+        $before['meta']['crafted_nested'] = ['a:1:{s:1:"x";O:17:"DateTimeImmutable":0:{}}'];
+
+        $this->assertNotWPError($this->restore('restore-post', $before));
+
+        $stored = get_post_meta($id, 'crafted_obj', true);
+        $this->assertSame('O:17:"DateTimeImmutable":0:{}', $stored);
+        $this->assertNotInstanceOf(\DateTimeImmutable::class, $stored);
+
+        $nested = get_post_meta($id, 'crafted_nested', true);
+        $this->assertSame('a:1:{s:1:"x";O:17:"DateTimeImmutable":0:{}}', $nested);
     }
 
     public function test_restore_post_reports_terms_it_could_not_restore(): void

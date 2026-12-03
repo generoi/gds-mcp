@@ -2,6 +2,8 @@
 
 namespace GeneroWP\MCP\Undo;
 
+use GeneroWP\MCP\Http\RemoteClient;
+
 /**
  * Marks a mutating ability's result as undoable.
  *
@@ -32,7 +34,7 @@ trait Reversible
      */
     protected function reversible(array $result, string $kind, array|object $data, string $label): array
     {
-        if (McpRequest::isActive()) {
+        if (McpRequest::isActive() || RemoteClient::isActive()) {
             return $result;
         }
 

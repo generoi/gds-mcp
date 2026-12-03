@@ -36,6 +36,10 @@ class Plugin
         // filter).
         Undo\RestoreSnapshot::register();
 
+        // Track /wp-abilities/* REST dispatches so RemoteClient treats direct
+        // REST callers (regardless of auth method) as remote clients.
+        Http\RemoteClient::register();
+
         // OAuth: let remote MCP clients (Claude Desktop, claude.ai, Claude
         // Code) authenticate as their own WordPress user instead of sharing an
         // application password. Opt in per site with the GDS_MCP_OAUTH constant.

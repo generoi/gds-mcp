@@ -245,6 +245,10 @@ final class NavMenuItemsAbility
      */
     public function executeList(mixed $input = []): array|WP_Error
     {
+        if (! current_user_can('edit_theme_options')) {
+            return new WP_Error('forbidden', 'You do not have permission to view navigation menus.', ['status' => 403]);
+        }
+
         $input = (array) ($input ?? []);
         $menuId = (int) ($input['menu_id'] ?? 0);
         if ($menuId <= 0) {
@@ -291,6 +295,10 @@ final class NavMenuItemsAbility
      */
     public function executeRead(mixed $input = []): array|WP_Error
     {
+        if (! current_user_can('edit_theme_options')) {
+            return new WP_Error('forbidden', 'You do not have permission to view navigation menu items.', ['status' => 403]);
+        }
+
         $input = (array) ($input ?? []);
         $id = (int) ($input['id'] ?? 0);
         if ($id <= 0) {

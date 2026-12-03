@@ -316,6 +316,15 @@ final class Grants
             return null;
         }
 
+        $spent = $replaces === null ? null : self::hash($replaces);
+        if ($spent !== null && ! self::spendRefreshToken($spent, $userId, $grantId)) {
+            // Another concurrent request already spent this refresh token;
+            // treat the second presentation as reuse (RFC 9700 §4.14.2).
+            self::revoke($userId, $grantId);
+
+            return null;
+        }
+
         $token = 'gmrt_'.self::secret();
         $hash = self::hash($token);
 
@@ -326,20 +335,18 @@ final class Grants
             false
         );
 
-        $spent = $replaces === null ? null : self::hash($replaces);
+        // Re-read after the atomic spend so concurrent updates to sibling
+        // refresh tokens are less likely to be lost.
+        $grant = self::get($userId, $grantId);
+        if ($grant === null) {
+            delete_option(self::REFRESH_PREFIX.$hash);
+
+            return null;
+        }
+
         $live = [];
         foreach (self::refreshHashes($grant) as $existing) {
             if ($existing === $spent) {
-                // Kept as a tombstone rather than deleted: a rotated token
-                // turning up again means either a client bug or a copy of it
-                // in someone else's hands, and the two are indistinguishable
-                // from here — so the reuse has to be detectable.
-                update_option(
-                    self::REFRESH_PREFIX.$existing,
-                    ['user' => $userId, 'grant' => $grantId, 'exp' => time() + self::REFRESH_TTL, 'spent' => true],
-                    false
-                );
-
                 continue;
             }
 
@@ -352,6 +359,7 @@ final class Grants
 
         $live[] = $hash;
         $grant['refresh'] = $live;
+        $grant['last_used'] = time();
 
         // A revoke that landed while this was in flight wins: drop the token
         // just minted rather than putting the grant back.
@@ -362,6 +370,37 @@ final class Grants
         }
 
         return $token;
+    }
+
+    /**
+     * Atomically mark a refresh token option as spent so two concurrent
+     * refreshes presenting the same token cannot both succeed.
+     */
+    private static function spendRefreshToken(string $hash, int $userId, string $grantId): bool
+    {
+        global $wpdb;
+
+        $option = self::REFRESH_PREFIX.$hash;
+        $tombstone = maybe_serialize([
+            'user' => $userId,
+            'grant' => $grantId,
+            'exp' => time() + self::REFRESH_TTL,
+            'spent' => true,
+        ]);
+
+        $rows = $wpdb->query(
+            $wpdb->prepare(
+                "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value NOT LIKE %s",
+                $tombstone,
+                $option,
+                '%'.$wpdb->esc_like('"spent";b:1').'%'
+            )
+        );
+
+        wp_cache_delete($option, 'options');
+        wp_cache_delete('alloptions', 'options');
+
+        return $rows === 1;
     }
 
     /**
@@ -403,13 +442,16 @@ final class Grants
      */
     public static function readRefreshToken(string $token): ?array
     {
-        $payload = get_option(self::REFRESH_PREFIX.self::hash($token));
+        $hash = self::hash($token);
+        $payload = get_option(self::REFRESH_PREFIX.$hash);
         if (! is_array($payload) || $payload['exp'] < time() || ! empty($payload['spent'])) {
             return null;
         }
 
         $grant = self::get((int) $payload['user'], (string) $payload['grant']);
-        if ($grant === null || ! self::mayConnect((int) $payload['user'])) {
+        if ($grant === null
+            || ! in_array($hash, self::refreshHashes($grant), true)
+            || ! self::mayConnect((int) $payload['user'])) {
             return null;
         }
 

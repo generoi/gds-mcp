@@ -21,7 +21,7 @@ final class FeedsAbility
      * What a secret feed setting reads as. Sent back unchanged to
      * feeds-create/update, it keeps the stored value.
      */
-    public const MASK = '********';
+    public const MASK = FeedGuard::MASK;
 
     private const MASKED_SCHEMA = [
         'type' => 'array',
@@ -87,7 +87,7 @@ final class FeedsAbility
             'output_schema' => ['type' => 'object', 'additionalProperties' => true],
             'permission_callback' => '__return_true',
             'execute_callback' => [$instance, 'createFeed'],
-            'meta' => ['annotations' => ['readonly' => false, 'destructive' => false, 'idempotent' => false]],
+            'meta' => ['annotations' => ['readonly' => false, 'destructive' => true, 'idempotent' => false]],
         ]);
 
         HelpAbility::registerAbility('gds/feeds-update', [
@@ -109,7 +109,7 @@ final class FeedsAbility
             'output_schema' => ['type' => 'object', 'additionalProperties' => true],
             'permission_callback' => '__return_true',
             'execute_callback' => [$instance, 'updateFeed'],
-            'meta' => ['annotations' => ['readonly' => false, 'destructive' => false, 'idempotent' => true]],
+            'meta' => ['annotations' => ['readonly' => false, 'destructive' => true, 'idempotent' => true]],
         ]);
 
         HelpAbility::registerAbility('gds/feeds-delete', [
@@ -148,7 +148,7 @@ final class FeedsAbility
             'output_schema' => ['type' => 'object', 'additionalProperties' => true],
             'permission_callback' => '__return_true',
             'execute_callback' => [$instance, 'duplicateFeed'],
-            'meta' => ['annotations' => ['readonly' => false, 'destructive' => false, 'idempotent' => false]],
+            'meta' => ['annotations' => ['readonly' => false, 'destructive' => true, 'idempotent' => false]],
         ]);
     }
 
@@ -178,7 +178,7 @@ final class FeedsAbility
             return $feeds;
         }
 
-        return array_map([self::class, 'masked'], json_decode(json_encode($feeds), true) ?: []);
+        return array_map([FeedGuard::class, 'mask'], json_decode(json_encode($feeds), true) ?: []);
     }
 
     /**
@@ -205,7 +205,7 @@ final class FeedsAbility
             return new WP_Error('feed_not_found', "Feed {$id} not found.");
         }
 
-        return self::masked(json_decode(json_encode($feed), true) ?: []);
+        return FeedGuard::mask(json_decode(json_encode($feed), true) ?: []);
     }
 
     /**
@@ -232,7 +232,11 @@ final class FeedsAbility
             return new WP_Error('invalid_meta', 'meta must be an object/array.');
         }
 
-        $result = \GFAPI::add_feed($formId, self::withoutMask($meta), $addonSlug);
+        if ($error = FeedGuard::validateWrite($addonSlug, $meta)) {
+            return $error;
+        }
+
+        $result = \GFAPI::add_feed($formId, FeedGuard::stripMasks($meta), $addonSlug);
         if (is_wp_error($result)) {
             return $result;
         }
@@ -252,7 +256,7 @@ final class FeedsAbility
             return $saved;
         }
 
-        $result = self::masked(json_decode(json_encode($saved), true) ?: []);
+        $result = FeedGuard::mask(json_decode(json_encode($saved), true) ?: []);
 
         return $this->reversible($result, 'delete-feed', ['feed_id' => $feedId], 'Delete the created feed');
     }
@@ -284,7 +288,7 @@ final class FeedsAbility
         // Capture the prior state before mutating so the change can be reverted.
         $undo = [
             'feed_id' => $id,
-            'meta' => self::sealedMeta((array) $existing['meta'], (string) $existing['addon_slug']),
+            'meta' => FeedGuard::sealMeta((array) $existing['meta'], (string) $existing['addon_slug']),
             'form_id' => (int) $existing['form_id'],
             'is_active' => (int) $existing['is_active'],
             'feed_order' => (int) $existing['feed_order'],
@@ -295,16 +299,22 @@ final class FeedsAbility
             if (! is_array($meta)) {
                 return new WP_Error('invalid_meta', 'meta must be an object/array.');
             }
+            $mergedMeta = FeedGuard::mergeMeta((array) $existing['meta'], $meta);
+            if ($error = FeedGuard::validateWrite((string) $existing['addon_slug'], $mergedMeta)) {
+                return $error;
+            }
             // GFAPI::update_feed's form_id arg is used to filter the lookup
             // ("feed X belonging to form Y") rather than as a new form_id —
             // passing the target form id to move a feed just makes the lookup
             // fail. Always update meta without form_id, then move separately.
             // update_feed() replaces the whole meta, so merge in what is kept.
             // A secret sent back as the mask keeps what is stored.
-            $result = \GFAPI::update_feed($id, array_merge((array) $existing['meta'], self::withoutMask($meta)));
+            $result = \GFAPI::update_feed($id, $mergedMeta);
             if (is_wp_error($result)) {
                 return $result;
             }
+        } elseif ($error = FeedGuard::validateWrite((string) $existing['addon_slug'], (array) $existing['meta'])) {
+            return $error;
         }
 
         $properties = array_intersect_key([
@@ -342,90 +352,9 @@ final class FeedsAbility
             }
         }
 
-        $result = self::masked(json_decode(json_encode($saved), true) ?: []);
+        $result = FeedGuard::mask(json_decode(json_encode($saved), true) ?: []);
 
         return $this->reversible($result, 'restore-feed', $undo, 'Revert the feed changes');
-    }
-
-    /**
-     * Feed meta for an undo snapshot, with the fields the add-on encrypts
-     * (API keys and the like) encrypted again. GFAPI::get_feed() decrypts
-     * them, and the snapshot is kept in gds-assistant's audit log. Restoring
-     * goes through GFAPI::update_feed()/add_feed(), which leave a value that
-     * is already encrypted as it is.
-     *
-     * @param  array<string, mixed>  $meta
-     * @return array<string, mixed>
-     */
-    private static function sealedMeta(array $meta, string $addonSlug): array
-    {
-        return method_exists('GFAPI', 'encrypt_feed_meta')
-            ? (array) \GFAPI::encrypt_feed_meta($meta, $addonSlug)
-            : $meta;
-    }
-
-    /**
-     * Meta keys of an add-on's secret settings: those Gravity Forms encrypts,
-     * plus any the `gds-mcp/feed_secret_fields` filter adds.
-     *
-     * @return list<string>
-     */
-    private static function secretFields(string $addonSlug): array
-    {
-        $fields = [];
-        if (! class_exists('GFAddOn') && class_exists('GFCommon')) {
-            require_once \GFCommon::get_base_path().'/includes/addon/class-gf-addon.php';
-        }
-        if (class_exists('GFAddOn')) {
-            $addon = \GFAddOn::get_addon_by_slug($addonSlug);
-            if (is_object($addon) && method_exists($addon, 'get_fields_to_encrypt')) {
-                $fields = (array) $addon->get_fields_to_encrypt();
-            }
-        }
-
-        /**
-         * @param  string[]  $fields
-         * @param  string  $addonSlug
-         */
-        $fields = (array) apply_filters('gds-mcp/feed_secret_fields', $fields, $addonSlug);
-
-        return array_values(array_unique(array_map('strval', $fields)));
-    }
-
-    /**
-     * A feed as returned to the caller: secret settings that have a value
-     * read as {@see self::MASK}, and `masked` lists their keys. The caller
-     * may be a remote client; it has no use for an API key.
-     *
-     * @param  array<string, mixed>  $feed
-     * @return array<string, mixed>
-     */
-    private static function masked(array $feed): array
-    {
-        $masked = [];
-        if (isset($feed['meta']) && is_array($feed['meta'])) {
-            foreach (self::secretFields((string) ($feed['addon_slug'] ?? '')) as $key) {
-                if (isset($feed['meta'][$key]) && $feed['meta'][$key] !== '') {
-                    $feed['meta'][$key] = self::MASK;
-                    $masked[] = $key;
-                }
-            }
-        }
-        $feed['masked'] = $masked;
-
-        return $feed;
-    }
-
-    /**
-     * Incoming meta without values that are the mask, so a secret read back
-     * from feeds-read and sent unchanged is never written over.
-     *
-     * @param  array<string, mixed>  $meta
-     * @return array<string, mixed>
-     */
-    private static function withoutMask(array $meta): array
-    {
-        return array_filter($meta, static fn ($value): bool => $value !== self::MASK);
     }
 
     /**
@@ -451,7 +380,7 @@ final class FeedsAbility
             'feed_id' => $id,
             'form_id' => (int) $feed['form_id'],
             'addon_slug' => $feed['addon_slug'],
-            'meta' => self::sealedMeta((array) $feed['meta'], (string) $feed['addon_slug']),
+            'meta' => FeedGuard::sealMeta((array) $feed['meta'], (string) $feed['addon_slug']),
             'is_active' => (int) $feed['is_active'],
             'feed_order' => (int) $feed['feed_order'],
         ] : null;
@@ -496,6 +425,10 @@ final class FeedsAbility
             return new WP_Error('feed_not_found', "Feed {$sourceId} not found.");
         }
 
+        if ($error = FeedGuard::validateWrite((string) ($source['addon_slug'] ?? ''), (array) ($source['meta'] ?? []))) {
+            return $error;
+        }
+
         $created = [];
         foreach ($targetFormIds as $targetFormId) {
             $targetFormId = (int) $targetFormId;
@@ -522,7 +455,9 @@ final class FeedsAbility
             }
 
             $saved = \GFAPI::get_feed((int) $newId);
-            $created[] = is_wp_error($saved) ? ['id' => (int) $newId, 'form_id' => $targetFormId] : self::masked(json_decode(json_encode($saved), true));
+            $created[] = (is_wp_error($saved) || ! is_array($saved))
+                ? ['id' => (int) $newId, 'form_id' => $targetFormId]
+                : FeedGuard::mask(json_decode(json_encode($saved), true) ?: []);
         }
 
         $result = ['source_id' => $sourceId, 'created' => $created];

@@ -169,7 +169,11 @@ final class Clients
     {
         // A registered URI is later used verbatim, including as a Location
         // header, so nothing that could break out of one is allowed in.
-        if ($uri !== Server::clean($uri)) {
+        // Backslashes are also refused: PHP parses `https://evil.com\@host` as
+        // userinfo on `host`, while browsers normalise `\` to `/` and navigate
+        // to `evil.com`. Fragments (including `#0` and trailing `#`) are
+        // forbidden by RFC 6749 §3.1.2.
+        if ($uri !== Server::clean($uri) || str_contains($uri, '\\') || str_contains($uri, '#')) {
             return false;
         }
 
@@ -178,7 +182,7 @@ final class Clients
             return false;
         }
 
-        if (! empty($parts['fragment'])) {
+        if (isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])) {
             return false;
         }
 
@@ -247,8 +251,14 @@ final class Clients
             if ($allowed === $host) {
                 return true;
             }
-            if (str_starts_with($allowed, '*.') && str_ends_with($host, substr($allowed, 1))) {
-                return true;
+            if (str_starts_with($allowed, '*.')) {
+                $suffix = substr($allowed, 1);
+                if (str_ends_with($host, $suffix)
+                    && strlen($host) > strlen($suffix)
+                    && ! str_starts_with($host, '.')
+                    && ! str_contains($host, '..')) {
+                    return true;
+                }
             }
         }
 
@@ -260,15 +270,19 @@ final class Clients
         $parts = wp_parse_url($uri);
 
         return is_array($parts)
-            && ($parts['scheme'] ?? '') === 'http'
-            && in_array($parts['host'] ?? '', ['localhost', '127.0.0.1', '[::1]', '::1'], true);
+            && strtolower($parts['scheme'] ?? '') === 'http'
+            && in_array(strtolower($parts['host'] ?? ''), ['localhost', '127.0.0.1', '[::1]', '::1'], true);
     }
 
     private static function withoutPort(string $uri): string
     {
         $parts = wp_parse_url($uri);
 
-        return ($parts['scheme'] ?? '').'://'.($parts['host'] ?? '').($parts['path'] ?? '');
+        return strtolower($parts['scheme'] ?? '')
+            .'://'
+            .strtolower($parts['host'] ?? '')
+            .($parts['path'] ?? '')
+            .(isset($parts['query']) ? '?'.$parts['query'] : '');
     }
 
     /**

@@ -302,6 +302,12 @@ class OAuthFlowTest extends TestCase
 
         $this->assertSame(403, $response->status);
         $this->assertStringContainsString('not allowed', $response->body);
+
+        // Even with an invalid response_type, an unauthorized user must get an
+        // on-site 403 rather than an off-site error redirect.
+        $badType = $this->authorize($client['client_id'], $this->challenge('v'), ['response_type' => 'token']);
+        $this->assertSame(403, $badType->status);
+        $this->assertNull($badType->location());
     }
 
     public function test_connections_page_is_only_listed_for_users_who_can_connect(): void
@@ -699,6 +705,34 @@ class OAuthFlowTest extends TestCase
 
         $_POST['refresh_token'] = $rotated['refresh_token'];
         $this->assertSame('invalid_grant', $this->post([Token::class, 'handle'])->data()['error']);
+    }
+
+    public function test_concurrent_refresh_and_orphaned_refresh_token_cannot_be_reused(): void
+    {
+        $clientId = null;
+        $tokens = $this->connect($clientId);
+        $grantId = (string) array_key_first(Grants::all($this->editor));
+
+        // First rotation succeeds and atomically spends the original token.
+        $replacement = Grants::issueRefreshToken($this->editor, $grantId, $tokens['refresh_token']);
+        $this->assertNotNull($replacement);
+
+        // A racing caller that passed readRefreshToken() before the spend must
+        // fail and revoke the grant instead of minting a second replacement.
+        $this->assertNull(Grants::issueRefreshToken($this->editor, $grantId, $tokens['refresh_token']));
+        $this->assertSame([], Grants::all($this->editor));
+        $this->assertNull(Grants::readRefreshToken($replacement));
+
+        // An orphaned refresh token option dropped from the grant's refresh
+        // array must be rejected by readRefreshToken() rather than remaining
+        // reusable without tombstoning.
+        $second = $this->connect($clientId);
+        $secondGrantId = (string) array_key_first(Grants::all($this->editor));
+        $grant = Grants::all($this->editor)[$secondGrantId];
+        $grant['refresh'] = [];
+        update_user_meta($this->editor, Grants::metaPrefix().$secondGrantId, $grant);
+
+        $this->assertNull(Grants::readRefreshToken($second['refresh_token']));
     }
 
     public function test_revoking_ends_every_copy_of_the_client(): void

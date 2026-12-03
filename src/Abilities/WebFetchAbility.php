@@ -318,31 +318,32 @@ final class WebFetchAbility
         }
 
         // Every redirect hop too: an allowed host may redirect anywhere.
-        $checkHop = static function ($hopUrl) use ($allowlist): void {
-            $hopHost = (string) wp_parse_url((string) $hopUrl, PHP_URL_HOST);
-            if (is_array($allowlist) && ! self::hostMatchesAllowlist($hopHost, $allowlist)) {
+        $beforeHop = ! is_array($allowlist) ? null : static function (string $hopUrl) use ($allowlist): void {
+            $hopHost = (string) wp_parse_url($hopUrl, PHP_URL_HOST);
+            if (! self::hostMatchesAllowlist($hopHost, $allowlist)) {
                 throw new RequestsException(sprintf(self::HOST_NOT_ALLOWED, $hopHost), 'gds_mcp_host_not_allowed');
             }
         };
-        add_action('requests-requests.before_request', $checkHop);
 
         // Markdown is only wanted for format=markdown. The other formats and
         // an XPath work on the HTML, which a site that serves markdown to
         // agents would otherwise not send.
         $wantsHtml = $format !== 'markdown' || $xpathExpr !== '';
 
-        $response = PublicUrlGuard::guard(fn () => wp_safe_remote_get($url, [
-            'timeout' => self::TIMEOUT,
-            'redirection' => 3,
-            'headers' => [
-                'Accept' => $wantsHtml
-                    ? 'text/html'
-                    : 'text/markdown, text/plain;q=0.9, text/html;q=0.8, */*;q=0.1',
-                'User-Agent' => self::userAgent(),
-            ],
-            'limit_response_size' => self::MAX_BYTES,
-        ]));
-        remove_action('requests-requests.before_request', $checkHop);
+        $response = PublicUrlGuard::guard(
+            fn () => wp_safe_remote_get($url, [
+                'timeout' => self::TIMEOUT,
+                'redirection' => 3,
+                'headers' => [
+                    'Accept' => $wantsHtml
+                        ? 'text/html'
+                        : 'text/markdown, text/plain;q=0.9, text/html;q=0.8, */*;q=0.1',
+                    'User-Agent' => self::userAgent(),
+                ],
+                'limit_response_size' => self::MAX_BYTES,
+            ]),
+            $beforeHop
+        );
 
         if (is_wp_error($response) && str_starts_with($response->get_error_message(), 'Host "')) {
             return new WP_Error('host_not_allowed', $response->get_error_message());
@@ -492,9 +493,9 @@ final class WebFetchAbility
      * Check whether a host matches any entry in the allowlist.
      * Entries may be exact hostnames or wildcards like "*.example.com".
      *
-     * @param  array<string, mixed>  $allowlist
+     * @param  array<int|string, mixed>  $allowlist
      */
-    private static function hostMatchesAllowlist(string $host, array $allowlist): bool
+    public static function hostMatchesAllowlist(string $host, array $allowlist): bool
     {
         $host = strtolower($host);
         foreach ($allowlist as $allowed) {

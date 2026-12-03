@@ -201,15 +201,19 @@ final class BulkUpdatePostsAbility
                 }
 
                 // The meta caps also deny protected keys unless a plugin
-                // registered an auth callback for them.
+                // registered an auth callback for them. Slash $key when
+                // writing/deleting because update_metadata()/delete_metadata()
+                // call wp_unslash() on the key, which would turn `\_secret`
+                // into `_secret` after is_protected_meta() saw `\`.
                 foreach ($setMeta as $key => $value) {
-                    if (! current_user_can('edit_post_meta', $post->ID, $key)) {
+                    $key = (string) $key;
+                    if (! self::canTouchMeta('edit_post_meta', $post->ID, $key)) {
                         $errors[] = ['id' => $post->ID, 'error' => sprintf('You do not have permission to edit the meta key "%s".', $key)];
 
                         continue;
                     }
                     $stored = get_post_meta($post->ID, $key, true);
-                    if (update_post_meta($post->ID, $key, wp_slash($value)) !== false) {
+                    if (update_post_meta($post->ID, wp_slash($key), wp_slash($value)) !== false) {
                         $written = true;
                     } elseif (get_post_meta($post->ID, $key, true) == $stored && $stored != sanitize_meta($key, $value, 'post', $post->post_type)) {
                         // False also when the value was already that (after the
@@ -219,12 +223,13 @@ final class BulkUpdatePostsAbility
                 }
 
                 foreach ($deleteMeta as $key) {
-                    if (! current_user_can('delete_post_meta', $post->ID, $key)) {
+                    $key = (string) $key;
+                    if (! self::canTouchMeta('delete_post_meta', $post->ID, $key)) {
                         $errors[] = ['id' => $post->ID, 'error' => sprintf('You do not have permission to delete the meta key "%s".', $key)];
 
                         continue;
                     }
-                    $written = delete_post_meta($post->ID, $key) || $written;
+                    $written = delete_post_meta($post->ID, wp_slash($key)) || $written;
                 }
 
                 if ($written && $before) {
@@ -277,6 +282,17 @@ final class BulkUpdatePostsAbility
         }
 
         return $result;
+    }
+
+    private static function canTouchMeta(string $cap, int $postId, string $key): bool
+    {
+        if (! current_user_can($cap, $postId, $key)) {
+            return false;
+        }
+
+        $unslashed = wp_unslash($key);
+
+        return $unslashed === $key || current_user_can($cap, $postId, $unslashed);
     }
 
     /**

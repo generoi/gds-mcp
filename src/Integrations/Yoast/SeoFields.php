@@ -205,13 +205,20 @@ final class SeoFields
     }
 
     /**
-     * Saves the post unchanged, like a wp-admin save: Yoast rebuilds its
-     * indexable and primary terms right away (not at shutdown, so `resolved`
-     * is current), and page caches purge on the save hooks.
+     * Triggers Yoast's indexable/primary-term watchers and page-cache purge
+     * hooks without calling `wp_update_post()`, which would re-filter
+     * `post_content` through `wp_filter_post_kses` for users lacking
+     * `unfiltered_html` (stripping embeds/iframes for Editors and Multisite
+     * Site Admins).
      */
     public static function touchPost(int $postId): void
     {
-        wp_update_post(['ID' => $postId]);
+        clean_post_cache($postId);
+        $post = get_post($postId);
+        if ($post instanceof WP_Post) {
+            do_action('save_post', $postId, $post, true);
+            do_action('wp_insert_post', $postId, $post, true);
+        }
         self::clearMemoizedMeta();
     }
 

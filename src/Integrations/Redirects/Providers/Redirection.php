@@ -2,6 +2,7 @@
 
 namespace GeneroWP\MCP\Integrations\Redirects\Providers;
 
+use GeneroWP\MCP\Integrations\Redirects\ManageRedirectsAbility;
 use Red_Item;
 use WP_Error;
 
@@ -43,6 +44,10 @@ final class Redirection
      */
     public static function create(string $from, string $to, array $input): array|WP_Error
     {
+        if (preg_match('/[\x00-\x1F\x7F]/', $from) === 1 || ! ManageRedirectsAbility::isSafeTarget($to)) {
+            return new WP_Error('invalid_to', '"to" must be a relative path or an http/https URL.');
+        }
+
         $redirect = Red_Item::create([
             'url' => $from,
             'action_data' => ['url' => $to],

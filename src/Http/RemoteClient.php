@@ -21,13 +21,58 @@ use GeneroWP\MCP\Undo\McpRequest;
  */
 final class RemoteClient
 {
+    /**
+     * Nesting depth of active `/wp-abilities/` REST dispatches. Tracks calls
+     * routed through `rest_do_request()` as well as HTTP requests (where
+     * `$GLOBALS['wp']->query_vars['rest_route']` is also set).
+     */
+    private static int $abilitiesRestDepth = 0;
+
+    public static function register(): void
+    {
+        add_filter('rest_request_before_callbacks', [self::class, 'enterRestDispatch'], 1, 3);
+        add_filter('rest_request_after_callbacks', [self::class, 'leaveRestDispatch'], 999, 3);
+    }
+
+    public static function enterRestDispatch(mixed $response, mixed $handler, mixed $request): mixed
+    {
+        if (! is_wp_error($response) && $request instanceof \WP_REST_Request && self::isAbilitiesRoute($request->get_route())) {
+            self::$abilitiesRestDepth++;
+        }
+
+        return $response;
+    }
+
+    public static function leaveRestDispatch(mixed $response, mixed $handler, mixed $request): mixed
+    {
+        if ($request instanceof \WP_REST_Request && self::isAbilitiesRoute($request->get_route()) && self::$abilitiesRestDepth > 0) {
+            self::$abilitiesRestDepth--;
+        }
+
+        return $response;
+    }
+
     public static function isActive(): bool
     {
-        if (McpRequest::isActive() || BearerAuth::authenticated()) {
+        if (McpRequest::isActive() || BearerAuth::authenticated() || self::$abilitiesRestDepth > 0) {
+            return true;
+        }
+
+        $route = isset($GLOBALS['wp']->query_vars['rest_route'])
+            ? untrailingslashit((string) $GLOBALS['wp']->query_vars['rest_route'])
+            : '';
+        if (self::isAbilitiesRoute($route)) {
             return true;
         }
 
         return function_exists('rest_get_authenticated_app_password')
             && rest_get_authenticated_app_password() !== null;
+    }
+
+    private static function isAbilitiesRoute(string $route): bool
+    {
+        $route = untrailingslashit($route);
+
+        return $route === '/wp-abilities' || str_starts_with($route, '/wp-abilities/');
     }
 }

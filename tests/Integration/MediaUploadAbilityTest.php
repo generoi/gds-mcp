@@ -293,4 +293,40 @@ class MediaUploadAbilityTest extends AbilityTestCase
 
         wp_delete_attachment($result['id'], true);
     }
+
+    public function test_url_upload_from_remote_client_requires_host_allowlist_and_limits_response_size(): void
+    {
+        $capturedArgs = [];
+        $pixel = base64_decode(self::PIXEL_PNG);
+        $filter = static function ($pre, $args) use ($pixel, &$capturedArgs) {
+            $capturedArgs = $args;
+            if (! empty($args['filename'])) {
+                file_put_contents($args['filename'], $pixel);
+            }
+
+            return ['headers' => ['content-type' => 'image/png'], 'body' => '', 'response' => ['code' => 200, 'message' => 'OK'], 'cookies' => [], 'filename' => $args['filename'] ?? null];
+        };
+
+        $GLOBALS['wp_rest_application_password_uuid'] = wp_generate_uuid4();
+        add_filter('pre_http_request', $filter, 10, 2);
+
+        try {
+            $this->assertAbilityError('gds/media-upload', ['url' => 'https://cdn.example.com/a.png'], 'media_upload_url_not_configured');
+            $this->assertSame([], $capturedArgs, 'No outbound request should be sent when remote URL upload is unconfigured.');
+
+            add_filter('gds-mcp/media_upload_allowed_hosts', fn () => ['cdn.example.com']);
+            $this->assertAbilityError('gds/media-upload', ['url' => 'https://evil.example.com/a.png'], 'host_not_allowed');
+            $this->assertSame([], $capturedArgs, 'Unlisted hosts must be refused before fetching.');
+
+            $result = $this->assertAbilitySuccess('gds/media-upload', ['url' => 'https://cdn.example.com/a.png']);
+            $this->assertArrayHasKey('limit_response_size', $capturedArgs);
+            $this->assertGreaterThan(0, $capturedArgs['limit_response_size']);
+            $this->assertArrayNotHasKey('_undo', $result, 'Remote clients must not receive _undo.');
+            wp_delete_attachment($result['id'], true);
+        } finally {
+            remove_all_filters('gds-mcp/media_upload_allowed_hosts');
+            remove_filter('pre_http_request', $filter, 10);
+            unset($GLOBALS['wp_rest_application_password_uuid']);
+        }
+    }
 }

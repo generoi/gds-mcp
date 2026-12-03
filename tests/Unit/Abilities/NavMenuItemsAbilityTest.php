@@ -923,6 +923,26 @@ class NavMenuItemsAbilityTest extends TestCase
         return $orders;
     }
 
+    public function test_list_and_read_require_edit_theme_options(): void
+    {
+        $item = $this->ability->executeCreate([
+            'menu_id' => $this->menuId,
+            'title' => 'Admin Menu Item',
+            'linked' => ['kind' => 'url', 'url' => 'https://example.com'],
+        ]);
+        $this->assertIsArray($item);
+
+        wp_set_current_user(self::factory()->user->create(['role' => 'author']));
+
+        $list = $this->ability->executeList(['menu_id' => $this->menuId]);
+        $this->assertWPError($list);
+        $this->assertSame('forbidden', $list->get_error_code());
+
+        $read = $this->ability->executeRead(['id' => $item['id']]);
+        $this->assertWPError($read);
+        $this->assertSame('forbidden', $read->get_error_code());
+    }
+
     /** @return string[] */
     private function orderedTitles(int $parentItemId = 0): array
     {

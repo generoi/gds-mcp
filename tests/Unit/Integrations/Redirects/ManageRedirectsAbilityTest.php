@@ -40,4 +40,34 @@ class ManageRedirectsAbilityTest extends WP_UnitTestCase
         $this->assertWPError($result);
         $this->assertSame('missing_fields', $result->get_error_code());
     }
+
+    public function test_execute_create_rejects_unsafe_schemes_protocol_relative_and_reserved_paths(): void
+    {
+        if (! function_exists('srm_create_redirect') && ! class_exists('Red_Item') && ! defined('WPSEO_VERSION')) {
+            $this->markTestSkipped('No redirect plugin active.');
+        }
+
+        $ability = new ManageRedirectsAbility;
+
+        foreach ([
+            'javascript://evil.example/%0aalert(1)',
+            'data:text/html,<script>alert(1)</script>',
+            '//evil.example/phish',
+            '/\\evil.example/phish',
+        ] as $badTo) {
+            $result = $ability->execute(['action' => 'create', 'from' => '/safe-old', 'to' => $badTo]);
+            $this->assertWPError($result, "Should reject to={$badTo}");
+            $this->assertSame('invalid_to', $result->get_error_code());
+        }
+
+        foreach (['/', '/wp-admin', '/wp-admin/options.php', '/wp-login.php', '/wp-json/mcp'] as $reservedFrom) {
+            $result = $ability->execute(['action' => 'create', 'from' => $reservedFrom, 'to' => '/safe-new']);
+            $this->assertWPError($result, "Should reject from={$reservedFrom}");
+            $this->assertSame('reserved_from', $result->get_error_code());
+        }
+
+        $crlf = $ability->execute(['action' => 'create', 'from' => "/old\r\n", 'to' => '/new']);
+        $this->assertWPError($crlf);
+        $this->assertSame('invalid_redirect', $crlf->get_error_code());
+    }
 }

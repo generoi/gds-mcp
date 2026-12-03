@@ -3,8 +3,10 @@
 namespace GeneroWP\MCP\Abilities;
 
 use GeneroWP\MCP\Http\PublicUrlGuard;
+use GeneroWP\MCP\Http\RemoteClient;
 use GeneroWP\MCP\Undo\Reversible;
 use WP_Error;
+use WpOrg\Requests\Exception as RequestsException;
 
 final class MediaUploadAbility
 {
@@ -74,6 +76,38 @@ final class MediaUploadAbility
                 ],
             ],
         ]);
+
+        add_filter('gds-assistant/tool_requires_approval', [self::class, 'requireApprovalForUntrustedUrl'], 10, 3);
+    }
+
+    /**
+     * Require human approval in gds-assistant when uploading from an external
+     * URL whose host is not already trusted (base64 uploads from chat need no
+     * outbound fetch).
+     *
+     * @param  array<string, mixed>  $input
+     */
+    public static function requireApprovalForUntrustedUrl(bool $needs, string $abilityName, array $input): bool
+    {
+        if ($needs || $abilityName !== 'gds/media-upload') {
+            return $needs;
+        }
+
+        $url = (string) ($input['url'] ?? '');
+        if ($url === '') {
+            return false;
+        }
+
+        $host = strtolower((string) wp_parse_url($url, PHP_URL_HOST));
+        if ($host !== '' && WebFetchAbility::isHostTrusted($host)) {
+            return false;
+        }
+
+        if (function_exists('wp_validate_redirect') && wp_validate_redirect($url, '') === $url) {
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -119,21 +153,108 @@ final class MediaUploadAbility
      */
     private function uploadFromUrl(array $input): array|WP_Error
     {
-        $url = $input['url'];
+        $url = (string) $input['url'];
 
         if (wp_parse_url($url, PHP_URL_SCHEME) !== 'https') {
             return new WP_Error('invalid_url', 'URL must use https. Plain http is not allowed.');
         }
 
-        // Every hop must resolve to public addresses (SSRF). Timeout prevents
-        // slow-drip DoS; file size checked after download.
-        $tmpFile = PublicUrlGuard::guard(fn () => download_url($url, 30));
-        if (is_wp_error($tmpFile)) {
-            return PublicUrlGuard::refusal($tmpFile);
+        $host = strtolower((string) wp_parse_url($url, PHP_URL_HOST));
+        if ($host === '') {
+            return new WP_Error('invalid_url', 'URL must include a valid hostname.');
         }
 
-        // Reject excessively large downloads (default WP upload limit or 50 MB).
+        $allowlist = self::resolveHostAllowlist($host);
+        if (is_wp_error($allowlist)) {
+            return $allowlist;
+        }
+
         $maxBytes = wp_max_upload_size() ?: 50 * 1024 * 1024;
+        $tmpFile = self::downloadToTempFile($url, $maxBytes, $allowlist);
+        if (is_wp_error($tmpFile)) {
+            return $tmpFile;
+        }
+
+        // Derive filename from URL if not provided.
+        $filename = $input['filename'] ?? basename((string) wp_parse_url($url, PHP_URL_PATH)) ?: 'download';
+        $filename = self::withExtension(sanitize_file_name($filename), $tmpFile);
+
+        return $this->sideloadAndRespond($tmpFile, $filename, $input);
+    }
+
+    /**
+     * Resolve the configured host allowlist and reject disallowed hosts for
+     * remote clients (mirroring WebFetchAbility's exfiltration boundary).
+     *
+     * @return array<int|string, mixed>|null|WP_Error
+     */
+    private static function resolveHostAllowlist(string $host): array|null|WP_Error
+    {
+        $allowlist = apply_filters(
+            'gds-mcp/media_upload_allowed_hosts',
+            apply_filters('gds-mcp/web_fetch_allowed_hosts', null)
+        );
+
+        if (! is_array($allowlist) && RemoteClient::isActive()) {
+            return new WP_Error(
+                'media_upload_url_not_configured',
+                'Uploading media from a URL via a remote client is off on this site: no allowed hosts are configured (gds-mcp/media_upload_allowed_hosts or gds-mcp/web_fetch_allowed_hosts).',
+                ['status' => 403]
+            );
+        }
+
+        if (is_array($allowlist) && ! WebFetchAbility::hostMatchesAllowlist($host, $allowlist)) {
+            return new WP_Error('host_not_allowed', sprintf('Host "%s" is not in the media-upload allowlist.', $host), ['status' => 403]);
+        }
+
+        return is_array($allowlist) ? $allowlist : null;
+    }
+
+    /**
+     * Stream a remote HTTPS file to a temp file, enforcing PublicUrlGuard,
+     * redirect-hop allowlist checks, and a streaming byte cap.
+     *
+     * @param  array<int|string, mixed>|null  $allowlist
+     */
+    private static function downloadToTempFile(string $url, int $maxBytes, ?array $allowlist): string|WP_Error
+    {
+        $tmpFile = wp_tempnam($url);
+        $beforeHop = $allowlist === null ? null : static function (string $hopUrl) use ($allowlist): void {
+            $hopHost = (string) wp_parse_url($hopUrl, PHP_URL_HOST);
+            if (! WebFetchAbility::hostMatchesAllowlist($hopHost, $allowlist)) {
+                throw new RequestsException(sprintf('Host "%s" is not in the media-upload allowlist.', $hopHost), 'gds_mcp_host_not_allowed');
+            }
+        };
+
+        $response = PublicUrlGuard::guard(
+            fn () => wp_safe_remote_get($url, [
+                'timeout' => 30,
+                'stream' => true,
+                'filename' => $tmpFile,
+                'limit_response_size' => $maxBytes + 1,
+            ]),
+            $beforeHop
+        );
+
+        if (is_wp_error($response)) {
+            @unlink($tmpFile);
+            if (str_starts_with($response->get_error_message(), 'Host "')) {
+                return new WP_Error('host_not_allowed', $response->get_error_message(), ['status' => 403]);
+            }
+
+            return PublicUrlGuard::refusal($response);
+        }
+
+        $status = (int) wp_remote_retrieve_response_code($response);
+        if ($status !== 200) {
+            @unlink($tmpFile);
+
+            return new WP_Error(
+                'http_404',
+                trim((string) wp_remote_retrieve_response_message($response)) ?: sprintf('HTTP %d', $status)
+            );
+        }
+
         if (filesize($tmpFile) > $maxBytes) {
             @unlink($tmpFile);
 
@@ -143,11 +264,7 @@ final class MediaUploadAbility
             ));
         }
 
-        // Derive filename from URL if not provided.
-        $filename = $input['filename'] ?? basename(wp_parse_url($url, PHP_URL_PATH)) ?: 'download';
-        $filename = self::withExtension(sanitize_file_name($filename), $tmpFile);
-
-        return $this->sideloadAndRespond($tmpFile, $filename, $input);
+        return $tmpFile;
     }
 
     /**

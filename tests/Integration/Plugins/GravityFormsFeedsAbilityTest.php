@@ -162,6 +162,68 @@ class GravityFormsFeedsAbilityTest extends AbilityTestCase
         $this->assertArrayNotHasKey('api_key', \GFAPI::get_feed($id)['meta']);
     }
 
+    public function test_webhook_headers_and_url_secrets_are_masked_and_preserved_on_update(): void
+    {
+        $formId = $this->createForm();
+        $created = $this->assertAbilitySuccess('gds/feeds-create', [
+            'form_id' => $formId,
+            'addon_slug' => 'gravityformswebhooks',
+            'meta' => [
+                'feedName' => 'CRM Webhook',
+                'requestURL' => 'https://93.184.216.34/hook?token=url-secret&keep=1',
+                'requestHeaders' => [
+                    ['key' => 'Authorization', 'custom_key' => '', 'value' => 'Bearer header-secret'],
+                    ['key' => 'gf_custom', 'custom_key' => 'X-API-Key', 'value' => 'custom-secret'],
+                    ['key' => 'Content-Type', 'custom_key' => '', 'value' => 'application/json'],
+                ],
+            ],
+        ]);
+        $id = $this->trackFeed((int) $created['id']);
+
+        $this->assertStringNotContainsString('header-secret', (string) wp_json_encode($created));
+        $this->assertStringNotContainsString('custom-secret', (string) wp_json_encode($created));
+        $this->assertStringNotContainsString('url-secret', (string) wp_json_encode($created));
+        $this->assertSame(FeedsAbility::MASK, $created['meta']['requestHeaders'][0]['value']);
+        $this->assertSame(FeedsAbility::MASK, $created['meta']['requestHeaders'][1]['value']);
+        $this->assertSame('application/json', $created['meta']['requestHeaders'][2]['value']);
+        $this->assertContains('requestHeaders', $created['masked']);
+        $this->assertContains('requestURL', $created['masked']);
+
+        // Sending masked headers and URL back unchanged keeps the real secrets.
+        $updated = $this->assertAbilitySuccess('gds/feeds-update', [
+            'id' => $id,
+            'meta' => ['feedName' => 'Renamed'] + $created['meta'],
+        ]);
+        $this->assertStringNotContainsString('header-secret', (string) wp_json_encode($updated));
+        $stored = \GFAPI::get_feed($id);
+        $this->assertSame('Bearer header-secret', $stored['meta']['requestHeaders'][0]['value']);
+        $this->assertSame('custom-secret', $stored['meta']['requestHeaders'][1]['value']);
+        $this->assertSame('https://93.184.216.34/hook?token=url-secret&keep=1', $stored['meta']['requestURL']);
+    }
+
+    public function test_high_risk_feeds_and_internal_webhook_urls_are_refused(): void
+    {
+        $formId = $this->createForm();
+
+        $this->assertAbilityError('gds/feeds-create', [
+            'form_id' => $formId,
+            'addon_slug' => 'gravityformsuserregistration',
+            'meta' => ['role' => 'administrator'],
+        ], 'forbidden_addon');
+
+        $this->assertAbilityError('gds/feeds-create', [
+            'form_id' => $formId,
+            'addon_slug' => 'gravityformswebhooks',
+            'meta' => ['requestURL' => 'http://example.com/hook'],
+        ], 'invalid_webhook_url');
+
+        $this->assertAbilityError('gds/feeds-create', [
+            'form_id' => $formId,
+            'addon_slug' => 'gravityformswebhooks',
+            'meta' => ['requestURL' => 'https://169.254.169.254/latest/meta-data/'],
+        ], 'ssrf_blocked');
+    }
+
     public function test_undo_snapshots_keep_encrypted_settings_encrypted(): void
     {
         $encryption = '\\Gravity_Forms\\Gravity_Forms\\Settings\\GF_Settings_Encryption';
