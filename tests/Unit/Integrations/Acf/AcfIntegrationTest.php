@@ -270,4 +270,132 @@ class AcfIntegrationTest extends WP_UnitTestCase
         $this->assertSame('', get_post_meta($postId, 'admin_only_field', true));
         $this->assertSame('', get_post_meta($postId, 'inactive_field', true));
     }
+
+    public function test_acf_fields_resource_formats_repeater_flexible_content_and_gallery(): void
+    {
+        if (! defined('ACF_PRO')) {
+            $this->markTestSkipped('ACF Pro is not active.');
+        }
+
+        acf_add_local_field_group([
+            'key' => 'group_acf_pro_types',
+            'title' => 'ACF Pro Types',
+            'fields' => [
+                [
+                    'key' => 'field_pro_repeater',
+                    'label' => 'Slides',
+                    'name' => 'slides',
+                    'type' => 'repeater',
+                    'min' => 1,
+                    'max' => 5,
+                    'sub_fields' => [
+                        ['key' => 'field_pro_slide_heading', 'label' => 'Heading', 'name' => 'heading', 'type' => 'text'],
+                    ],
+                ],
+                [
+                    'key' => 'field_pro_flex',
+                    'label' => 'Blocks',
+                    'name' => 'flex_blocks',
+                    'type' => 'flexible_content',
+                    'layouts' => [
+                        'layout_banner' => [
+                            'key' => 'layout_pro_banner',
+                            'name' => 'banner',
+                            'label' => 'Banner',
+                            'sub_fields' => [
+                                ['key' => 'field_pro_banner_copy', 'label' => 'Copy', 'name' => 'copy', 'type' => 'wysiwyg'],
+                            ],
+                        ],
+                    ],
+                ],
+                [
+                    'key' => 'field_pro_gallery',
+                    'label' => 'Photos',
+                    'name' => 'photos',
+                    'type' => 'gallery',
+                    'return_format' => 'id',
+                ],
+            ],
+            'location' => [[['param' => 'post_type', 'operator' => '==', 'value' => 'post']]],
+            'active' => true,
+        ]);
+
+        $result = (new AcfFieldsResource)->execute([]);
+        $groups = array_column($result['field_groups'], null, 'key');
+        $this->assertArrayHasKey('group_acf_pro_types', $groups);
+
+        $fields = array_column($groups['group_acf_pro_types']['fields'], null, 'name');
+        $this->assertSame(1, $fields['slides']['min']);
+        $this->assertSame(5, $fields['slides']['max']);
+        $this->assertSame('heading', $fields['slides']['sub_fields'][0]['name']);
+
+        $this->assertSame('banner', $fields['flex_blocks']['layouts'][0]['name']);
+        $this->assertSame('copy', $fields['flex_blocks']['layouts'][0]['sub_fields'][0]['name']);
+
+        $this->assertSame('gallery', $fields['photos']['type']);
+        $this->assertSame('id', $fields['photos']['return_format']);
+    }
+
+    public function test_content_update_sanitizes_nested_repeater_and_flexible_content_html_for_authors(): void
+    {
+        if (! defined('ACF_PRO')) {
+            $this->markTestSkipped('ACF Pro is not active.');
+        }
+
+        acf_add_local_field_group([
+            'key' => 'group_pro_kses',
+            'title' => 'ACF Pro Kses',
+            'fields' => [
+                [
+                    'key' => 'field_pro_kses_rep',
+                    'label' => 'Rows',
+                    'name' => 'kses_rows',
+                    'type' => 'repeater',
+                    'sub_fields' => [
+                        ['key' => 'field_pro_kses_body', 'label' => 'Body', 'name' => 'body', 'type' => 'wysiwyg'],
+                    ],
+                ],
+                [
+                    'key' => 'field_pro_kses_flex',
+                    'label' => 'Sections',
+                    'name' => 'kses_sections',
+                    'type' => 'flexible_content',
+                    'layouts' => [
+                        'layout_text' => [
+                            'key' => 'layout_pro_kses_text',
+                            'name' => 'text_section',
+                            'label' => 'Text',
+                            'sub_fields' => [
+                                ['key' => 'field_pro_kses_content', 'label' => 'Content', 'name' => 'content', 'type' => 'wysiwyg'],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+            'location' => [[['param' => 'post_type', 'operator' => '==', 'value' => 'post']]],
+            'active' => true,
+        ]);
+
+        $author = self::factory()->user->create(['role' => 'author']);
+        wp_set_current_user($author);
+        $this->assertFalse(current_user_can('unfiltered_html'));
+        $postId = self::factory()->post->create(['post_status' => 'publish', 'post_author' => $author]);
+
+        (new GenericPostTypeAbility)->executeUpdate([
+            'type' => 'posts',
+            'id' => $postId,
+            'fields' => [
+                'kses_rows' => [['body' => '<p>Safe</p><script>alert(1)</script>']],
+                'kses_sections' => [['acf_fc_layout' => 'text_section', 'content' => '<p>OK</p><img src=x onerror=alert(2)>']],
+            ],
+        ]);
+
+        $rows = get_field('kses_rows', $postId);
+        $this->assertStringNotContainsString('<script>', (string) ($rows[0]['body'] ?? ''));
+        $this->assertStringContainsString('<p>Safe</p>', (string) ($rows[0]['body'] ?? ''));
+
+        $sections = get_field('kses_sections', $postId);
+        $this->assertStringNotContainsString('onerror', (string) ($sections[0]['content'] ?? ''));
+        $this->assertStringContainsString('<p>OK</p>', (string) ($sections[0]['content'] ?? ''));
+    }
 }

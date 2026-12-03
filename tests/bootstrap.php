@@ -64,6 +64,8 @@ tests_add_filter('muplugins_loaded', function () {
         ['advanced-custom-fields-pro/acf.php', 'advanced-custom-fields/acf.php'],
         'gravityforms/gravityforms.php',
         'gravityformswebhooks/webhooks.php',
+        'gravityformsactivecampaign/activecampaign.php',
+        'woocommerce/woocommerce.php',
     ];
 
     foreach ($integrations as $candidates) {
@@ -77,9 +79,8 @@ tests_add_filter('muplugins_loaded', function () {
         }
     }
 
-    require dirname(__DIR__).'/gds-mcp.php';
-
-    // Load MCP adapter if available (needed for protocol-level tests).
+    // Load MCP adapter before gds-mcp so McpAdapter hooks wp_abilities_api_init
+    // before any abilities registry call happens.
     $mcpAdapterPaths = [
         dirname(__DIR__).'/vendor/wordpress/mcp-adapter/mcp-adapter.php',
         dirname(__DIR__, 5).'/vendor/wordpress/mcp-adapter/mcp-adapter.php',
@@ -95,8 +96,16 @@ tests_add_filter('muplugins_loaded', function () {
         }
     }
 
-    // gds-mcp bootstraps the adapter itself when wordpress/mcp-adapter is present.
+    require dirname(__DIR__).'/gds-mcp.php';
 });
+
+// Ensure Abilities API initializes before McpAdapter creates its default server
+// on rest_api_init (priority 15).
+tests_add_filter('rest_api_init', function () {
+    if (function_exists('wp_get_abilities') && ! did_action('wp_abilities_api_init')) {
+        wp_get_abilities();
+    }
+}, 1);
 
 // Start up the WP testing environment.
 require getenv('WP_PHPUNIT__DIR').'/includes/bootstrap.php';
@@ -175,11 +184,22 @@ if (class_exists('Red_Item')) {
     }
 }
 
-// Create Stream DB tables if the plugin is loaded.
+// Create Stream DB tables if the plugin is loaded. Passing the current version
+// makes Stream think tables already exist and skip creation, so pass null when
+// the table is missing.
 if (function_exists('wp_stream_get_instance')) {
+    global $wpdb;
     $stream = wp_stream_get_instance();
-    if (isset($stream->install) && method_exists($stream->install, 'install')) {
-        $stream->install->install($stream->get_version());
+    $streamTable = $wpdb->prefix.'stream';
+    if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $streamTable)) !== $streamTable
+        && isset($stream->install)) {
+        if (method_exists($stream->install, 'install')) {
+            $stream->install->install(null);
+        }
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $streamTable)) !== $streamTable
+            && method_exists($stream->install, 'create_tables')) {
+            $stream->install->create_tables();
+        }
     }
 }
 

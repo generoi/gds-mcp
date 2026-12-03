@@ -103,8 +103,12 @@ test('Polylang post translation and audit end-to-end through live MCP', async ({
   expect(Number(summary.fully_translated ?? 0)).toBeGreaterThanOrEqual(1);
 });
 
-test('ACF fields resource discovery succeeds through live MCP', async ({ page, request }) => {
-  const acfActive = hasPlugin('advanced-custom-fields-pro') || hasPlugin('advanced-custom-fields');
+test('ACF fields resource discovery and field write/read succeed through live MCP', async ({
+  page,
+  request,
+}) => {
+  const acfPro = hasPlugin('advanced-custom-fields-pro');
+  const acfActive = acfPro || hasPlugin('advanced-custom-fields');
   if (!acfActive) {
     if (expectCommercial) {
       throw new Error('Expected ACF Pro to be active in commercial-plugin CI run.');
@@ -117,13 +121,118 @@ test('ACF fields resource discovery succeeds through live MCP', async ({ page, r
 
   const listRes = await mcp.rpc('resources/list');
   expect(listRes.status).toBe(200);
-  const resources = ((listRes.json.result as { resources?: Array<{ uri: string }> })?.resources ?? []);
+  const resources =
+    (listRes.json.result as { resources?: Array<{ uri: string }> })?.resources ?? [];
   expect(resources.map((r) => r.uri)).toContain('acf://fields');
 
   const readRes = await mcp.rpc('resources/read', { uri: 'acf://fields' });
   expect(readRes.status).toBe(200);
-  const contents = ((readRes.json.result as { contents?: Array<{ text?: string }> })?.contents ?? []);
+  const contents =
+    (readRes.json.result as { contents?: Array<{ text?: string }> })?.contents ?? [];
   expect(contents.length).toBeGreaterThan(0);
-  const parsed = JSON.parse(contents[0].text ?? '{}') as { field_groups?: unknown };
+  const parsed = JSON.parse(contents[0].text ?? '{}') as {
+    field_groups?: Array<{ key: string }>;
+  };
   expect(Array.isArray(parsed.field_groups)).toBe(true);
+  expect((parsed.field_groups ?? []).map((g) => g.key)).toContain('group_e2e_post_fields');
+
+  // Create a post and round-trip ACF fields (including Pro repeater when ACF Pro is active).
+  const created = await mcp.callAbility('gds/content-create', {
+    type: 'posts',
+    title: `E2E ACF Post ${Date.now()}`,
+    status: 'publish',
+  });
+  expect(created.status).toBe(200);
+  const postId = Number(extractToolPayload(created.json).id);
+  expect(postId).toBeGreaterThan(0);
+
+  const fields: Record<string, unknown> = { e2e_subtitle: 'Live MCP Subtitle' };
+  if (acfPro) {
+    fields.e2e_notes = [{ text: 'First repeater note' }, { text: 'Second repeater note' }];
+  }
+  const updated = await mcp.callAbility('gds/content-update', {
+    type: 'posts',
+    id: postId,
+    fields,
+  });
+  expect(updated.status).toBe(200);
+
+  const readBack = await mcp.callAbility('gds/content-read', { type: 'posts', id: postId });
+  expect(readBack.status).toBe(200);
+  const acf = (extractToolPayload(readBack.json).acf ?? {}) as Record<string, unknown>;
+  expect(acf.e2e_subtitle).toBe('Live MCP Subtitle');
+  if (acfPro) {
+    expect(acf.e2e_notes).toEqual([
+      { text: 'First repeater note' },
+      { text: 'Second repeater note' },
+    ]);
+  }
+});
+
+test('Yoast SEO, Redirects (live HTTP 301), and Stream activity log work end-to-end through live MCP', async ({
+  page,
+  request,
+}) => {
+  const oauth = await authorizeViaBrowser(page, request, 'Integrations E2E Client');
+  const mcp = await openMcpSession(request, oauth.resource, oauth.accessToken);
+
+  const title = `E2E Integrations Post ${Date.now()}`;
+  const created = await mcp.callAbility('gds/content-create', {
+    type: 'posts',
+    title,
+    status: 'publish',
+  });
+  expect(created.status).toBe(200);
+  const postId = Number(extractToolPayload(created.json).id);
+  expect(postId).toBeGreaterThan(0);
+
+  // 1. Yoast SEO update & read round-trip.
+  if (hasPlugin('wordpress-seo')) {
+    const seoUpdate = await mcp.callAbility('gds/seo-update', {
+      object_type: 'post',
+      id: postId,
+      fields: {
+        title: 'E2E SEO Title',
+        description: 'E2E meta description',
+        robots_index: 'noindex',
+      },
+    });
+    expect(seoUpdate.status).toBe(200);
+
+    const seoRead = await mcp.callAbility('gds/seo-read', { object_type: 'post', id: postId });
+    expect(seoRead.status).toBe(200);
+    const seoFields = (extractToolPayload(seoRead.json).fields ?? {}) as Record<string, unknown>;
+    expect(seoFields.title).toBe('E2E SEO Title');
+    expect(seoFields.description).toBe('E2E meta description');
+    expect(seoFields.robots_index).toBe('noindex');
+  }
+
+  // 2. Redirects manage create + verify real HTTP 301 redirect in WordPress.
+  if (hasPlugin('safe-redirect-manager') || hasPlugin('redirection')) {
+    const fromPath = `/e2e-old-${Date.now()}`;
+    const redirCreate = await mcp.callAbility('gds/redirects-manage', {
+      action: 'create',
+      from: fromPath,
+      to: '/e2e-destination',
+      status_code: 301,
+    });
+    expect(redirCreate.status).toBe(200);
+
+    const httpRes = await request.get(fromPath, { maxRedirects: 0 });
+    expect(httpRes.status()).toBe(301);
+    expect(httpRes.headers().location ?? '').toContain('/e2e-destination');
+  }
+
+  // 3. Stream activity log returns the created post event.
+  if (hasPlugin('stream')) {
+    const streamRes = await mcp.callAbility('gds/activity-query', {
+      connector: 'posts',
+      search: title,
+      per_page: 10,
+    });
+    expect(streamRes.status).toBe(200);
+    const streamData = extractToolPayload(streamRes.json);
+    expect(Number(streamData.total ?? 0)).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(streamData.entries)).toContain(title);
+  }
 });

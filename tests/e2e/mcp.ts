@@ -2,8 +2,82 @@ import crypto from 'node:crypto';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 
 const PROTOCOL_VERSION = '2025-06-18';
-const CALLBACK_ORIGIN = 'http://127.0.0.1:19876';
-const CALLBACK_URI = `${CALLBACK_ORIGIN}/callback`;
+export const CALLBACK_ORIGIN = 'http://127.0.0.1:19876';
+export const CALLBACK_URI = `${CALLBACK_ORIGIN}/callback`;
+
+export interface OAuthRegistration {
+  clientId: string;
+  resource: string;
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+}
+
+export async function discoverAndRegisterClient(
+  request: APIRequestContext,
+  clientName: string,
+): Promise<OAuthRegistration> {
+  // 1. Discover protected resource and authorization server metadata via 401 challenge.
+  const challenge = await request.post('/wp-json/mcp/mcp-adapter-default-server', {
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    data: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+  });
+  expect(challenge.status()).toBe(401);
+
+  const wwwAuth = challenge.headers()['www-authenticate'] ?? '';
+  const metaMatch = wwwAuth.match(/resource_metadata="([^"]+)"/);
+  expect(metaMatch, `Expected resource_metadata in WWW-Authenticate: ${wwwAuth}`).not.toBeNull();
+  expect(wwwAuth).toMatch(/scope="[^"]*\bmcp\b[^"]*"/);
+
+  const protectedRes = await request.get(metaMatch![1]);
+  expect(protectedRes.status()).toBe(200);
+  const protectedDoc = (await protectedRes.json()) as {
+    resource: string;
+    authorization_servers: string[];
+  };
+  expect(protectedDoc.resource).toContain('/mcp/');
+
+  const asUrl = `${protectedDoc.authorization_servers[0].replace(/\/$/, '')}/.well-known/oauth-authorization-server`;
+  const asRes = await request.get(asUrl);
+  expect(asRes.status()).toBe(200);
+  const asDoc = (await asRes.json()) as {
+    authorization_endpoint: string;
+    token_endpoint: string;
+    registration_endpoint: string;
+    code_challenge_methods_supported: string[];
+  };
+  expect(asDoc.code_challenge_methods_supported).toContain('S256');
+
+  // 2. Dynamic Client Registration (RFC 7591).
+  const regRes = await request.post(asDoc.registration_endpoint, {
+    data: { client_name: clientName, redirect_uris: [CALLBACK_URI] },
+  });
+  expect(regRes.status()).toBe(201);
+  const client = (await regRes.json()) as { client_id: string };
+
+  return {
+    clientId: client.client_id,
+    resource: protectedDoc.resource,
+    authorizationEndpoint: asDoc.authorization_endpoint,
+    tokenEndpoint: asDoc.token_endpoint,
+  };
+}
+
+export function buildAuthorizeUrl(
+  reg: OAuthRegistration,
+  opts: { state: string; codeChallenge: string },
+): string {
+  const authUrl = new URL(reg.authorizationEndpoint);
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('client_id', reg.clientId);
+  authUrl.searchParams.set('redirect_uri', CALLBACK_URI);
+  authUrl.searchParams.set('state', opts.state);
+  authUrl.searchParams.set('scope', 'mcp offline_access');
+  authUrl.searchParams.set('resource', reg.resource);
+  authUrl.searchParams.set('code_challenge', opts.codeChallenge);
+  authUrl.searchParams.set('code_challenge_method', 'S256');
+
+  return authUrl.toString();
+}
 
 export interface OAuthSession {
   accessToken: string;
@@ -54,43 +128,7 @@ export async function authorizeViaBrowser(
   request: APIRequestContext,
   clientName: string,
 ): Promise<OAuthSession> {
-  // 1. Discover protected resource and authorization server metadata via 401 challenge.
-  const challenge = await request.post('/wp-json/mcp/mcp-adapter-default-server', {
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-    data: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
-  });
-  expect(challenge.status()).toBe(401);
-
-  const wwwAuth = challenge.headers()['www-authenticate'] ?? '';
-  const metaMatch = wwwAuth.match(/resource_metadata="([^"]+)"/);
-  expect(metaMatch, `Expected resource_metadata in WWW-Authenticate: ${wwwAuth}`).not.toBeNull();
-  expect(wwwAuth).toMatch(/scope="[^"]*\bmcp\b[^"]*"/);
-
-  const protectedRes = await request.get(metaMatch![1]);
-  expect(protectedRes.status()).toBe(200);
-  const protectedDoc = (await protectedRes.json()) as {
-    resource: string;
-    authorization_servers: string[];
-  };
-  expect(protectedDoc.resource).toContain('/mcp/');
-
-  const asUrl = `${protectedDoc.authorization_servers[0].replace(/\/$/, '')}/.well-known/oauth-authorization-server`;
-  const asRes = await request.get(asUrl);
-  expect(asRes.status()).toBe(200);
-  const asDoc = (await asRes.json()) as {
-    authorization_endpoint: string;
-    token_endpoint: string;
-    registration_endpoint: string;
-    code_challenge_methods_supported: string[];
-  };
-  expect(asDoc.code_challenge_methods_supported).toContain('S256');
-
-  // 2. Dynamic Client Registration (RFC 7591).
-  const regRes = await request.post(asDoc.registration_endpoint, {
-    data: { client_name: clientName, redirect_uris: [CALLBACK_URI] },
-  });
-  expect(regRes.status()).toBe(201);
-  const client = (await regRes.json()) as { client_id: string };
+  const reg = await discoverAndRegisterClient(request, clientName);
 
   // 3. Browser authorization + wp-login + consent screen with PKCE S256.
   const verifier = crypto.randomBytes(32).toString('base64url');
@@ -101,17 +139,7 @@ export async function authorizeViaBrowser(
     route.fulfill({ status: 200, contentType: 'text/plain', body: 'callback captured' }),
   );
 
-  const authUrl = new URL(asDoc.authorization_endpoint);
-  authUrl.searchParams.set('response_type', 'code');
-  authUrl.searchParams.set('client_id', client.client_id);
-  authUrl.searchParams.set('redirect_uri', CALLBACK_URI);
-  authUrl.searchParams.set('state', state);
-  authUrl.searchParams.set('scope', 'mcp offline_access');
-  authUrl.searchParams.set('resource', protectedDoc.resource);
-  authUrl.searchParams.set('code_challenge', codeChallenge);
-  authUrl.searchParams.set('code_challenge_method', 'S256');
-
-  await page.goto(authUrl.toString());
+  await page.goto(buildAuthorizeUrl(reg, { state, codeChallenge }));
 
   if (page.url().includes('wp-login.php')) {
     await page.fill('#user_login', 'admin');
@@ -133,14 +161,14 @@ export async function authorizeViaBrowser(
   expect(code).toBeTruthy();
 
   // 4. Token exchange.
-  const tokenRes = await request.post(asDoc.token_endpoint, {
+  const tokenRes = await request.post(reg.tokenEndpoint, {
     form: {
       grant_type: 'authorization_code',
       code: code!,
       code_verifier: verifier,
-      client_id: client.client_id,
+      client_id: reg.clientId,
       redirect_uri: CALLBACK_URI,
-      resource: protectedDoc.resource,
+      resource: reg.resource,
     },
   });
   expect(tokenRes.status()).toBe(200);
@@ -154,9 +182,9 @@ export async function authorizeViaBrowser(
   return {
     accessToken: tokens.access_token,
     refreshToken: tokens.refresh_token,
-    clientId: client.client_id,
-    resource: protectedDoc.resource,
-    tokenEndpoint: asDoc.token_endpoint,
+    clientId: reg.clientId,
+    resource: reg.resource,
+    tokenEndpoint: reg.tokenEndpoint,
   };
 }
 

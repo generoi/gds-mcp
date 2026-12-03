@@ -59,3 +59,17 @@ export function ensurePolylangLanguages(): boolean {
 export function createAppPassword(label: string): string {
   return wp('user', 'application-password', 'create', '1', label, '--porcelain');
 }
+
+export function ensureSubscriberUser(username: string, password: string): void {
+  wpEvalJson<boolean>(`
+    $user = get_user_by('login', ${JSON.stringify(username)});
+    if (! $user) {
+      wp_create_user(${JSON.stringify(username)}, ${JSON.stringify(password)}, ${JSON.stringify(username + '@example.com')});
+      $user = get_user_by('login', ${JSON.stringify(username)});
+    } else {
+      wp_set_password(${JSON.stringify(password)}, $user->ID);
+    }
+    $user->set_role('subscriber');
+    return true;
+  `);
+}

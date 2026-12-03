@@ -33,9 +33,15 @@ jobs:
       - run: composer stan
 
   test:
-    name: PHPUnit & E2E
+    name: PHPUnit & E2E (GF ${{ matrix.gravityforms }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Test against the latest Gravity Forms 2.x (fallback sanitizers/feed
+        # behavior) and 3.x (native abilities & encryption).
+        gravityforms: ['^2.0', '^3.0']
     steps:
       - uses: actions/checkout@v4
 
@@ -82,10 +88,12 @@ jobs:
 
       - name: Install commercial plugins from Genero Packagist
         if: steps.commercial.outputs.enabled == 'true'
+        env:
+          GF_CONSTRAINT: ${{ matrix.gravityforms }}
         run: |
           set -euo pipefail
           mkdir -p .ci-plugins
-          cat > .ci-plugins/composer.json <<'JSON'
+          cat > .ci-plugins/composer.json <<JSON
           {
             "repositories": [
               {
@@ -95,8 +103,9 @@ jobs:
               }
             ],
             "require": {
-              "generoi/gravityforms": "*",
+              "generoi/gravityforms": "${GF_CONSTRAINT}",
               "generoi/gravityformswebhooks": "*",
+              "generoi/gravityformsactivecampaign": "*",
               "generoi/polylang-pro": "*",
               "generoi/advanced-custom-fields-pro": "*"
             },
@@ -126,11 +135,13 @@ jobs:
               ".",
               "./.ci-plugins/vendor/generoi/gravityforms",
               "./.ci-plugins/vendor/generoi/gravityformswebhooks",
+              "./.ci-plugins/vendor/generoi/gravityformsactivecampaign",
               "./.ci-plugins/vendor/generoi/advanced-custom-fields-pro",
               "https://downloads.wordpress.org/plugin/wordpress-seo.latest-stable.zip",
               "https://downloads.wordpress.org/plugin/safe-redirect-manager.latest-stable.zip",
               "https://downloads.wordpress.org/plugin/redirection.latest-stable.zip",
               "https://downloads.wordpress.org/plugin/stream.latest-stable.zip",
+              "https://downloads.wordpress.org/plugin/woocommerce.latest-stable.zip",
               "./.ci-plugins/vendor/generoi/polylang-pro"
             ],
             "env": {
@@ -163,7 +174,7 @@ jobs:
           echo "cli active plugins:"
           echo "$ACTIVE"
           if [ "$COMMERCIAL" = "true" ]; then
-            for slug in gravityforms gravityformswebhooks advanced-custom-fields-pro polylang-pro wordpress-seo; do
+            for slug in gravityforms gravityformswebhooks gravityformsactivecampaign advanced-custom-fields-pro polylang-pro wordpress-seo woocommerce; do
               echo "$ACTIVE" | grep -q "^${slug}" || { echo "::error::Expected plugin ${slug} to be active on cli"; exit 1; }
             done
           fi
@@ -172,6 +183,7 @@ jobs:
         run: pnpm run test:php
 
       - name: Run Playwright E2E tests
+        if: matrix.gravityforms == '^3.0'
         env:
           EXPECT_COMMERCIAL_PLUGINS: ${{ steps.commercial.outputs.enabled }}
         run: pnpm run test:e2e

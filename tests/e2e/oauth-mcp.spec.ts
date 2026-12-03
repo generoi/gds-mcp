@@ -1,6 +1,15 @@
+import crypto from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { authorizeViaBrowser, extractToolPayload, openMcpSession } from './mcp';
-import { createAppPassword, wpEvalJson } from './wp';
+import {
+  authorizeViaBrowser,
+  buildAuthorizeUrl,
+  CALLBACK_ORIGIN,
+  CALLBACK_URI,
+  discoverAndRegisterClient,
+  extractToolPayload,
+  openMcpSession,
+} from './mcp';
+import { createAppPassword, ensureSubscriberUser, wpEvalJson } from './wp';
 
 test('full OAuth 2.1 browser consent, live MCP JSON-RPC, refresh rotation, and wp-admin revocation', async ({
   page,
@@ -104,4 +113,70 @@ test('direct /wp-abilities/v1 REST calls enforce RemoteClient protections', asyn
   });
   expect(mailRes.status()).toBe(403);
   expect(await mailRes.text()).toContain('not_available_remotely');
+});
+
+test('OAuth negative flows: deny consent, wrong PKCE verifier, and subscriber blocked', async ({
+  page,
+  request,
+}) => {
+  const reg = await discoverAndRegisterClient(request, 'Negative Flow Client');
+
+  await page.route(`${CALLBACK_ORIGIN}/**`, (route) =>
+    route.fulfill({ status: 200, contentType: 'text/plain', body: 'callback captured' }),
+  );
+
+  // 1. Clicking Cancel returns error=access_denied with the original state and no code.
+  const verifier1 = crypto.randomBytes(32).toString('base64url');
+  const challenge1 = crypto.createHash('sha256').update(verifier1).digest('base64url');
+  const denyState = `deny-${crypto.randomBytes(6).toString('hex')}`;
+
+  await page.goto(buildAuthorizeUrl(reg, { state: denyState, codeChallenge: challenge1 }));
+  if (page.url().includes('wp-login.php')) {
+    await page.fill('#user_login', 'admin');
+    await page.fill('#user_pass', 'password');
+    await page.click('#wp-submit');
+    await page.waitForURL((url) => url.pathname.includes('/mcp-oauth/authorize'));
+  }
+
+  await page.locator('button[name="consent"][value="deny"]').click();
+  await page.waitForURL((url) => url.origin === CALLBACK_ORIGIN);
+  const deniedUrl = new URL(page.url());
+  expect(deniedUrl.searchParams.get('error')).toBe('access_denied');
+  expect(deniedUrl.searchParams.get('state')).toBe(denyState);
+  expect(deniedUrl.searchParams.get('code')).toBeNull();
+
+  // 2. Exchanging a valid code with a mismatched PKCE code_verifier is rejected.
+  const verifier2 = crypto.randomBytes(32).toString('base64url');
+  const challenge2 = crypto.createHash('sha256').update(verifier2).digest('base64url');
+  await page.goto(buildAuthorizeUrl(reg, { state: 'pkce-check', codeChallenge: challenge2 }));
+  await page.locator('button[name="consent"][value="allow"]').click();
+  await page.waitForURL((url) => url.origin === CALLBACK_ORIGIN);
+  const code = new URL(page.url()).searchParams.get('code');
+  expect(code).toBeTruthy();
+
+  const badExchange = await request.post(reg.tokenEndpoint, {
+    form: {
+      grant_type: 'authorization_code',
+      code: code!,
+      code_verifier: 'wrong-verifier-that-does-not-match-challenge-at-all',
+      client_id: reg.clientId,
+      redirect_uri: CALLBACK_URI,
+      resource: reg.resource,
+    },
+  });
+  expect(badExchange.status()).toBe(400);
+  const badJson = (await badExchange.json()) as { error?: string };
+  expect(badJson.error).toBe('invalid_grant');
+
+  // 3. A Subscriber without edit_posts is blocked from authorizing (HTTP 403).
+  ensureSubscriberUser('e2e_subscriber', 'subpass123!');
+  await page.context().clearCookies();
+  await page.goto(buildAuthorizeUrl(reg, { state: 'sub-check', codeChallenge: challenge2 }));
+  await page.fill('#user_login', 'e2e_subscriber');
+  await page.fill('#user_pass', 'subpass123!');
+  await page.click('#wp-submit');
+  await page.waitForURL((url) => url.pathname.includes('/mcp-oauth/authorize'));
+
+  await expect(page.getByText('not allowed to connect an MCP client')).toBeVisible();
+  await expect(page.locator('button[name="consent"][value="allow"]')).toHaveCount(0);
 });

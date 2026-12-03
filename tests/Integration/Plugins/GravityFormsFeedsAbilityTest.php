@@ -230,6 +230,65 @@ class GravityFormsFeedsAbilityTest extends AbilityTestCase
             'addon_slug' => 'gravityformswebhooks',
             'meta' => ['requestURL' => 'https://169.254.169.254/latest/meta-data/'],
         ], 'ssrf_blocked');
+
+        // Same guards must apply on update and duplicate, not only create.
+        $created = $this->assertAbilitySuccess('gds/feeds-create', [
+            'form_id' => $formId,
+            'addon_slug' => 'gravityformswebhooks',
+            'meta' => ['feedName' => 'Valid Hook', 'requestURL' => 'https://93.184.216.34/hook'],
+        ]);
+        $feedId = $this->trackFeed((int) $created['id']);
+
+        $this->assertAbilityError('gds/feeds-update', [
+            'id' => $feedId,
+            'meta' => ['requestURL' => 'http://93.184.216.34/insecure'],
+        ], 'invalid_webhook_url');
+
+        $this->assertAbilityError('gds/feeds-update', [
+            'id' => $feedId,
+            'meta' => ['requestURL' => 'https://127.0.0.1/internal'],
+        ], 'ssrf_blocked');
+
+        // A pre-existing feed pointing at a private address cannot be duplicated via MCP.
+        $unsafeId = $this->trackFeed((int) \GFAPI::add_feed($formId, [
+            'feedName' => 'Internal Hook',
+            'requestURL' => 'https://169.254.169.254/latest/meta-data/',
+        ], 'gravityformswebhooks'));
+
+        $this->assertAbilityError('gds/feeds-duplicate', [
+            'id' => $unsafeId,
+            'target_form_ids' => [$this->createForm()],
+        ], 'ssrf_blocked');
+    }
+
+    public function test_real_activecampaign_feed_round_trip(): void
+    {
+        if (! class_exists('GFActiveCampaign')) {
+            $this->markTestSkipped('Gravity Forms ActiveCampaign add-on is not active.');
+        }
+
+        $formId = $this->createForm();
+        $created = $this->assertAbilitySuccess('gds/feeds-create', [
+            'form_id' => $formId,
+            'addon_slug' => 'gravityformsactivecampaign',
+            'meta' => [
+                'feedName' => 'Newsletter Sync',
+                'list' => '1',
+                'tags' => 'website',
+            ],
+        ]);
+        $id = $this->trackFeed((int) $created['id']);
+
+        $read = $this->assertAbilitySuccess('gds/feeds-read', ['id' => $id]);
+        $this->assertSame('gravityformsactivecampaign', $read['addon_slug']);
+        $this->assertSame('Newsletter Sync', $read['meta']['feedName']);
+
+        $updated = $this->assertAbilitySuccess('gds/feeds-update', [
+            'id' => $id,
+            'meta' => ['tags' => 'website,vip'],
+        ]);
+        $this->assertSame('website,vip', $updated['meta']['tags']);
+        $this->assertSame('Newsletter Sync', $updated['meta']['feedName']);
     }
 
     public function test_undo_snapshots_keep_encrypted_settings_encrypted(): void

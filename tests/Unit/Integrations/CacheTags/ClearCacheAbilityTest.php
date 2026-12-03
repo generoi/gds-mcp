@@ -52,4 +52,30 @@ class ClearCacheAbilityTest extends WP_UnitTestCase
         $this->assertWPError($result);
         $this->assertSame('missing_tags', $result->get_error_code());
     }
+
+    public function test_validate_tags_accepts_safe_tags_and_rejects_malformed_or_excessive(): void
+    {
+        $validate = new \ReflectionMethod(ClearCacheAbility::class, 'validateTags');
+
+        $valid = $validate->invoke(null, ['post:123', 'term:45', 'archive:post', 'site:1:post:123', 'custom_tag.v1-a'], false);
+        $this->assertSame(['post:123', 'term:45', 'archive:post', 'site:1:post:123', 'custom_tag.v1-a'], $valid);
+
+        foreach ([
+            [''],
+            ['post:123; rm -rf /'],
+            ["post:123\nX-Injected: 1"],
+            ['post:123 with spaces'],
+            [str_repeat('a', 201)],
+            [123],
+        ] as $bad) {
+            $err = $validate->invoke(null, $bad, false);
+            $this->assertWPError($err, 'Should reject invalid tag: '.wp_json_encode($bad));
+            $this->assertSame('invalid_cache_tag', $err->get_error_code());
+        }
+
+        $tooMany = array_map(fn (int $i) => "post:{$i}", range(1, 101));
+        $err = $validate->invoke(null, $tooMany, false);
+        $this->assertWPError($err);
+        $this->assertSame('too_many_tags', $err->get_error_code());
+    }
 }

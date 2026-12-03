@@ -14,3 +14,45 @@ if (! defined('GDS_MCP_OAUTH')) {
 }
 
 add_filter('mcp_adapter_create_default_server', '__return_true', 99);
+
+// Register a deterministic ACF field group for live E2E discovery & write/read
+// tests (includes a Pro repeater when ACF Pro is loaded).
+add_action('acf/init', static function (): void {
+    if (! function_exists('acf_add_local_field_group')) {
+        return;
+    }
+
+    $fields = [
+        [
+            'key' => 'field_e2e_subtitle',
+            'label' => 'E2E Subtitle',
+            'name' => 'e2e_subtitle',
+            'type' => 'text',
+        ],
+    ];
+    if (defined('ACF_PRO')) {
+        $fields[] = [
+            'key' => 'field_e2e_notes',
+            'label' => 'E2E Notes',
+            'name' => 'e2e_notes',
+            'type' => 'repeater',
+            'sub_fields' => [
+                [
+                    'key' => 'field_e2e_note_text',
+                    'label' => 'Text',
+                    'name' => 'text',
+                    'type' => 'text',
+                ],
+            ],
+        ];
+    }
+
+    acf_add_local_field_group([
+        'key' => 'group_e2e_post_fields',
+        'title' => 'E2E Post Fields',
+        'fields' => $fields,
+        'location' => [[['param' => 'post_type', 'operator' => '==', 'value' => 'post']]],
+        'active' => true,
+        'show_in_rest' => 1,
+    ]);
+});

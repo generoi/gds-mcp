@@ -191,6 +191,43 @@ class PolylangAbilityTest extends AbilityTestCase
         $this->assertSame($imageId, (int) get_post_thumbnail_id($result['id']));
     }
 
+    public function test_create_translation_resolves_translated_featured_media(): void
+    {
+        $this->requireLanguage('fi');
+        wp_set_current_user(self::factory()->user->create(['role' => 'administrator']));
+
+        $sourceId = $this->createPost(['post_type' => 'post', 'post_status' => 'publish']);
+        $enMedia = self::factory()->attachment->create_upload_object(DIR_TESTDATA.'/images/canola.jpg', $sourceId);
+        $fiMedia = self::factory()->attachment->create_upload_object(DIR_TESTDATA.'/images/canola.jpg', 0);
+
+        pll_set_post_language($enMedia, 'en');
+        pll_set_post_language($fiMedia, 'fi');
+        pll_save_post_translations(['en' => $enMedia, 'fi' => $fiMedia]);
+        set_post_thumbnail($sourceId, $enMedia);
+
+        $result = $this->assertAbilitySuccess('gds/translations-create', ['source_id' => $sourceId, 'lang' => 'fi']);
+
+        $expectedThumb = pll_get_post($enMedia, 'fi') ?: $enMedia;
+        $this->assertSame((int) $expectedThumb, (int) get_post_thumbnail_id($result['id']));
+    }
+
+    public function test_machine_translate_execute_error_paths_with_polylang_pro(): void
+    {
+        if (! class_exists(Factory::class)) {
+            $this->markTestSkipped('Polylang Pro machine translation module not available.');
+        }
+        $this->requireLanguage('fi');
+
+        $postId = $this->createPost(['post_type' => 'post', 'post_status' => 'publish']);
+        $this->assertAbilityError('gds/translations-machine', ['id' => $postId, 'lang' => 'xx'], 'invalid_language');
+
+        // Without DeepL/machine translation enabled in Polylang options, execute()
+        // fails explicitly with machine_translation_disabled or no_translation_service.
+        $result = $this->executeAbility('gds/translations-machine', ['id' => $postId, 'lang' => 'fi']);
+        $this->assertWPError($result);
+        $this->assertContains($result->get_error_code(), ['machine_translation_disabled', 'no_translation_service']);
+    }
+
     public function test_create_translation_does_not_assign_others_as_author_without_permission(): void
     {
         $this->requireLanguage('fi');

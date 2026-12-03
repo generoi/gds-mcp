@@ -149,4 +149,38 @@ class CreateTermTranslationIntegrationTest extends WP_UnitTestCase
         $this->assertWPError($result);
         $this->assertSame('invalid_language', $result->get_error_code());
     }
+
+    public function test_term_translation_with_real_polylang_pro_and_acf_pro(): void
+    {
+        if (! class_exists('WP_Syntex\\Polylang_Pro\\Integrations\\ACF\\Dispatcher', false) || ! function_exists('acf_add_local_field_group')) {
+            $this->markTestSkipped('Requires real Polylang Pro and ACF Pro.');
+        }
+
+        acf_add_local_field_group([
+            'key' => 'group_pll_term_acf',
+            'title' => 'Term ACF',
+            'fields' => [
+                ['key' => 'field_pll_term_note', 'label' => 'Note', 'name' => 'term_note', 'type' => 'text'],
+            ],
+            'location' => [[['param' => 'taxonomy', 'operator' => '==', 'value' => 'category']]],
+            'active' => true,
+        ]);
+
+        $term = wp_insert_term('Pro Category '.uniqid(), 'category');
+        $this->assertIsArray($term);
+        pll_set_term_language($term['term_id'], 'en');
+        update_field('field_pll_term_note', 'English note', 'category_'.$term['term_id']);
+
+        $result = (new CreateTermTranslationAbility)->execute([
+            'source_id' => $term['term_id'],
+            'taxonomy' => 'category',
+            'lang' => 'fi',
+            'name' => 'Pro Kategoria',
+        ]);
+
+        $this->assertIsArray($result, is_wp_error($result) ? $result->get_error_message() : '');
+        $this->assertSame('fi', pll_get_term_language($result['id']));
+        $translations = pll_get_term_translations($term['term_id']);
+        $this->assertSame($result['id'], $translations['fi'] ?? null);
+    }
 }
