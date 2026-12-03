@@ -3,6 +3,7 @@
 namespace GeneroWP\MCP\Integrations\GravityForms;
 
 use GeneroWP\MCP\Abilities\HelpAbility;
+use GeneroWP\MCP\Http\PublicUrlGuard;
 use GeneroWP\MCP\Undo\RestoreSnapshot;
 use GeneroWP\MCP\Undo\Reversible;
 use WP_Error;
@@ -87,7 +88,7 @@ final class FeedsAbility
             'output_schema' => ['type' => 'object', 'additionalProperties' => true],
             'permission_callback' => '__return_true',
             'execute_callback' => [$instance, 'createFeed'],
-            'meta' => ['annotations' => ['readonly' => false, 'destructive' => false, 'idempotent' => false]],
+            'meta' => ['annotations' => ['readonly' => false, 'destructive' => true, 'idempotent' => false]],
         ]);
 
         HelpAbility::registerAbility('gds/feeds-update', [
@@ -109,7 +110,7 @@ final class FeedsAbility
             'output_schema' => ['type' => 'object', 'additionalProperties' => true],
             'permission_callback' => '__return_true',
             'execute_callback' => [$instance, 'updateFeed'],
-            'meta' => ['annotations' => ['readonly' => false, 'destructive' => false, 'idempotent' => true]],
+            'meta' => ['annotations' => ['readonly' => false, 'destructive' => true, 'idempotent' => true]],
         ]);
 
         HelpAbility::registerAbility('gds/feeds-delete', [
@@ -148,7 +149,7 @@ final class FeedsAbility
             'output_schema' => ['type' => 'object', 'additionalProperties' => true],
             'permission_callback' => '__return_true',
             'execute_callback' => [$instance, 'duplicateFeed'],
-            'meta' => ['annotations' => ['readonly' => false, 'destructive' => false, 'idempotent' => false]],
+            'meta' => ['annotations' => ['readonly' => false, 'destructive' => true, 'idempotent' => false]],
         ]);
     }
 
@@ -232,6 +233,10 @@ final class FeedsAbility
             return new WP_Error('invalid_meta', 'meta must be an object/array.');
         }
 
+        if ($error = self::validateFeedWrite($addonSlug, $meta)) {
+            return $error;
+        }
+
         $result = \GFAPI::add_feed($formId, self::withoutMask($meta), $addonSlug);
         if (is_wp_error($result)) {
             return $result;
@@ -295,16 +300,22 @@ final class FeedsAbility
             if (! is_array($meta)) {
                 return new WP_Error('invalid_meta', 'meta must be an object/array.');
             }
+            $mergedMeta = self::mergeMeta((array) $existing['meta'], $meta);
+            if ($error = self::validateFeedWrite((string) $existing['addon_slug'], $mergedMeta)) {
+                return $error;
+            }
             // GFAPI::update_feed's form_id arg is used to filter the lookup
             // ("feed X belonging to form Y") rather than as a new form_id —
             // passing the target form id to move a feed just makes the lookup
             // fail. Always update meta without form_id, then move separately.
             // update_feed() replaces the whole meta, so merge in what is kept.
             // A secret sent back as the mask keeps what is stored.
-            $result = \GFAPI::update_feed($id, array_merge((array) $existing['meta'], self::withoutMask($meta)));
+            $result = \GFAPI::update_feed($id, $mergedMeta);
             if (is_wp_error($result)) {
                 return $result;
             }
+        } elseif ($error = self::validateFeedWrite((string) $existing['addon_slug'], (array) $existing['meta'])) {
+            return $error;
         }
 
         $properties = array_intersect_key([
@@ -392,6 +403,44 @@ final class FeedsAbility
         return array_values(array_unique(array_map('strval', $fields)));
     }
 
+    private const SECRET_HEADER_PATTERN = '/(authorization|api[-_]?key|token|secret|cookie|password|auth)/i';
+
+    private const SECRET_QUERY_PATTERN = '/^(token|key|api[-_]?key|secret|password|auth|access_token)$/i';
+
+    /**
+     * Guard high-risk feed mutations:
+     * - User Registration feeds can assign WordPress roles (including
+     *   administrator) on anonymous form submission, so they are refused by
+     *   default unless explicitly opted in via filter.
+     * - Webhook `requestURL` targets must be public HTTPS URLs so a feed
+     *   cannot be pointed at internal/cloud-metadata addresses (SSRF).
+     *
+     * @param  array<string, mixed>  $meta
+     */
+    private static function validateFeedWrite(string $addonSlug, array $meta): ?WP_Error
+    {
+        if (strtolower($addonSlug) === 'gravityformsuserregistration'
+            && ! apply_filters('gds-mcp/allow_user_registration_feeds', false)) {
+            return new WP_Error(
+                'forbidden_addon',
+                'Creating or modifying Gravity Forms User Registration feeds is disabled via MCP because they control WordPress user roles.',
+                ['status' => 403]
+            );
+        }
+
+        if (isset($meta['requestURL']) && is_string($meta['requestURL']) && trim($meta['requestURL']) !== '') {
+            $url = trim($meta['requestURL']);
+            if (wp_parse_url($url, PHP_URL_SCHEME) !== 'https') {
+                return new WP_Error('invalid_webhook_url', 'Webhook requestURL must use https.', ['status' => 400]);
+            }
+            if ($refusal = PublicUrlGuard::urlError($url)) {
+                return new WP_Error('ssrf_blocked', $refusal, ['status' => 403]);
+            }
+        }
+
+        return null;
+    }
+
     /**
      * A feed as returned to the caller: secret settings that have a value
      * read as {@see self::MASK}, and `masked` lists their keys. The caller
@@ -410,10 +459,74 @@ final class FeedsAbility
                     $masked[] = $key;
                 }
             }
+
+            // Gravity Forms Webhooks stores auth headers in nested rows
+            // (`requestHeaders`) rather than top-level encrypted fields.
+            if (isset($feed['meta']['requestHeaders']) && is_array($feed['meta']['requestHeaders'])) {
+                $headerMasked = false;
+                foreach ($feed['meta']['requestHeaders'] as $i => $row) {
+                    if (! is_array($row) || ! isset($row['value']) || $row['value'] === '') {
+                        continue;
+                    }
+                    if (self::isSecretHeaderRow($row)) {
+                        $feed['meta']['requestHeaders'][$i]['value'] = self::MASK;
+                        $headerMasked = true;
+                    }
+                }
+                if ($headerMasked) {
+                    $masked[] = 'requestHeaders';
+                }
+            }
+
+            // Redact credentials or secret query parameters in webhook URLs.
+            if (isset($feed['meta']['requestURL']) && is_string($feed['meta']['requestURL']) && $feed['meta']['requestURL'] !== '') {
+                $redacted = self::redactUrlSecrets($feed['meta']['requestURL']);
+                if ($redacted !== $feed['meta']['requestURL']) {
+                    $feed['meta']['requestURL'] = $redacted;
+                    $masked[] = 'requestURL';
+                }
+            }
         }
-        $feed['masked'] = $masked;
+        $feed['masked'] = array_values(array_unique($masked));
 
         return $feed;
+    }
+
+    /**
+     * Merge incoming update meta into existing stored meta while preserving
+     * any top-level secrets, nested webhook auth headers, or redacted URL
+     * secrets that the caller sent back masked.
+     *
+     * @param  array<string, mixed>  $existing
+     * @param  array<string, mixed>  $incoming
+     * @return array<string, mixed>
+     */
+    private static function mergeMeta(array $existing, array $incoming): array
+    {
+        if (isset($incoming['requestHeaders']) && is_array($incoming['requestHeaders'])
+            && isset($existing['requestHeaders']) && is_array($existing['requestHeaders'])) {
+            foreach ($incoming['requestHeaders'] as $i => $row) {
+                if (! is_array($row) || ($row['value'] ?? null) !== self::MASK) {
+                    continue;
+                }
+                $prev = $existing['requestHeaders'][$i] ?? null;
+                if (is_array($prev) && isset($prev['value'])
+                    && self::headerRowName($prev) === self::headerRowName($row)) {
+                    $incoming['requestHeaders'][$i]['value'] = $prev['value'];
+                } else {
+                    $incoming['requestHeaders'][$i]['value'] = '';
+                }
+            }
+        }
+
+        if (isset($incoming['requestURL']) && is_string($incoming['requestURL'])
+            && str_contains($incoming['requestURL'], self::MASK)
+            && isset($existing['requestURL']) && is_string($existing['requestURL'])
+            && $incoming['requestURL'] === self::redactUrlSecrets($existing['requestURL'])) {
+            $incoming['requestURL'] = $existing['requestURL'];
+        }
+
+        return array_merge($existing, self::withoutMask($incoming));
     }
 
     /**
@@ -425,7 +538,88 @@ final class FeedsAbility
      */
     private static function withoutMask(array $meta): array
     {
-        return array_filter($meta, static fn ($value): bool => $value !== self::MASK);
+        $filtered = array_filter($meta, static fn ($value): bool => $value !== self::MASK);
+        if (isset($filtered['requestHeaders']) && is_array($filtered['requestHeaders'])) {
+            foreach ($filtered['requestHeaders'] as $i => $row) {
+                if (is_array($row) && ($row['value'] ?? null) === self::MASK) {
+                    $filtered['requestHeaders'][$i]['value'] = '';
+                }
+            }
+        }
+
+        return $filtered;
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     */
+    private static function headerRowName(array $row): string
+    {
+        $key = (string) ($row['key'] ?? '');
+        if ($key === 'gf_custom') {
+            return (string) ($row['custom_key'] ?? '');
+        }
+
+        return $key;
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     */
+    private static function isSecretHeaderRow(array $row): bool
+    {
+        $name = self::headerRowName($row);
+
+        return $name !== '' && preg_match(self::SECRET_HEADER_PATTERN, $name) === 1;
+    }
+
+    private static function redactUrlSecrets(string $url): string
+    {
+        $parts = wp_parse_url($url);
+        if (! is_array($parts)) {
+            return $url;
+        }
+
+        $changed = false;
+        $user = $parts['user'] ?? null;
+        $pass = $parts['pass'] ?? null;
+        if ($user !== null || $pass !== null) {
+            $user = self::MASK;
+            $pass = $pass !== null ? self::MASK : null;
+            $changed = true;
+        }
+
+        $query = $parts['query'] ?? null;
+        if (is_string($query) && $query !== '') {
+            parse_str($query, $params);
+            $queryChanged = false;
+            foreach ($params as $k => $v) {
+                if (is_string($k) && preg_match(self::SECRET_QUERY_PATTERN, $k) === 1 && $v !== '') {
+                    $params[$k] = self::MASK;
+                    $queryChanged = true;
+                }
+            }
+            if ($queryChanged) {
+                $query = http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+                $changed = true;
+            }
+        }
+
+        if (! $changed) {
+            return $url;
+        }
+
+        $out = (isset($parts['scheme']) ? $parts['scheme'].'://' : '');
+        if ($user !== null) {
+            $out .= $user.($pass !== null ? ':'.$pass : '').'@';
+        }
+        $out .= ($parts['host'] ?? '')
+            .(isset($parts['port']) ? ':'.$parts['port'] : '')
+            .($parts['path'] ?? '')
+            .(is_string($query) && $query !== '' ? '?'.$query : '')
+            .(isset($parts['fragment']) ? '#'.$parts['fragment'] : '');
+
+        return $out;
     }
 
     /**
@@ -496,6 +690,10 @@ final class FeedsAbility
             return new WP_Error('feed_not_found', "Feed {$sourceId} not found.");
         }
 
+        if ($error = self::validateFeedWrite((string) ($source['addon_slug'] ?? ''), (array) ($source['meta'] ?? []))) {
+            return $error;
+        }
+
         $created = [];
         foreach ($targetFormIds as $targetFormId) {
             $targetFormId = (int) $targetFormId;
@@ -522,7 +720,9 @@ final class FeedsAbility
             }
 
             $saved = \GFAPI::get_feed((int) $newId);
-            $created[] = is_wp_error($saved) ? ['id' => (int) $newId, 'form_id' => $targetFormId] : self::masked(json_decode(json_encode($saved), true));
+            $created[] = (is_wp_error($saved) || ! is_array($saved))
+                ? ['id' => (int) $newId, 'form_id' => $targetFormId]
+                : self::masked(json_decode(json_encode($saved), true) ?: []);
         }
 
         $result = ['source_id' => $sourceId, 'created' => $created];

@@ -242,4 +242,30 @@ class LinkTranslationsAbilityTest extends TestCase
         $this->assertSame($fi, $enTranslations['fi']);
         $this->assertSame($sv, $enTranslations['sv']);
     }
+
+    public function test_author_cannot_unlink_anothers_sibling_post(): void
+    {
+        $admin = self::factory()->user->create(['role' => 'administrator']);
+        $author = self::factory()->user->create(['role' => 'author']);
+
+        $en = self::factory()->post->create(['post_type' => 'post', 'post_status' => 'publish', 'post_author' => $author]);
+        $adminFi = self::factory()->post->create(['post_type' => 'post', 'post_status' => 'publish', 'post_author' => $admin]);
+        pll_set_post_language($en, 'en');
+        pll_set_post_language($adminFi, 'fi');
+        pll_save_post_translations(['en' => $en, 'fi' => $adminFi]);
+
+        $authorFi = self::factory()->post->create(['post_type' => 'post', 'post_status' => 'draft', 'post_author' => $author]);
+        pll_set_post_language($authorFi, 'fi');
+
+        wp_set_current_user($author);
+        $result = $this->ability->execute([
+            'translations' => ['en' => $en, 'fi' => $authorFi],
+            'confirm_destructive' => true,
+        ]);
+
+        $this->assertWPError($result);
+        $this->assertSame('forbidden', $result->get_error_code());
+        clean_post_cache($en);
+        $this->assertSame($adminFi, pll_get_post_translations($en)['fi'] ?? null, 'Admin sibling must remain linked.');
+    }
 }

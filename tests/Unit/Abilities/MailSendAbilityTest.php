@@ -69,6 +69,21 @@ class MailSendAbilityTest extends WP_UnitTestCase
         $this->assertSame('not_available_remotely', $result->get_error_code());
     }
 
+    public function test_direct_wp_abilities_rest_route_cannot_send(): void
+    {
+        $request = new \WP_REST_Request('POST', '/wp-abilities/v1/abilities/gds/mail-send/run');
+        $request->set_header('Content-Type', 'application/json');
+        $request->set_body((string) wp_json_encode([
+            'input' => ['to' => ['someone@example.com'], 'subject' => 'Hi', 'body' => 'Hello'],
+        ]));
+
+        $response = rest_do_request($request);
+
+        $this->assertSame(403, $response->get_status());
+        $this->assertSame('not_available_remotely', $response->as_error()->get_error_code());
+        $this->assertFalse(tests_retrieve_phpmailer_instance()->get_sent(), 'Nothing is sent.');
+    }
+
     public function test_one_email_may_not_have_more_than_ten_recipients(): void
     {
         $result = MailSendAbility::execute(['to' => self::addresses(6, 'to'), 'bcc' => self::addresses(5, 'bcc'), 'subject' => 'Hi', 'body' => 'Hello']);

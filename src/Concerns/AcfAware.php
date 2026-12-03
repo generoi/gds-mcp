@@ -34,17 +34,28 @@ trait AcfAware
         // for users who may not post unfiltered HTML, so this does too.
         $allowUnfiltered = function_exists('acf_allow_unfiltered_html') ? acf_allow_unfiltered_html() : current_user_can('unfiltered_html');
 
+        // Build the allowlist from active field groups whose location rules
+        // match this post and current user (post_type, template, current_user_role,
+        // etc.), rather than acf_get_field()'s global lookup across all groups.
+        $allowedFields = self::allowedAcfFieldsForPost($postId);
+
         $errors = [];
         foreach ($fields as $key => $value) {
+            $keyStr = (string) $key;
             // Strings only: wp_kses_post_deep() would turn null, which ACF
             // reads as delete, and false into ''.
             if (! $allowUnfiltered) {
                 $value = map_deep($value, fn ($item) => is_string($item) ? wp_kses_post($item) : $item);
             }
-            // Only allow registered ACF field keys/names — reject arbitrary meta.
-            $fieldObj = acf_get_field($key);
+            $fieldObj = $allowedFields[$keyStr] ?? null;
             if (! $fieldObj) {
-                $errors[(string) $key] = 'Not a registered ACF field key or name.';
+                $errors[$keyStr] = 'Not an active ACF field available for this post and user.';
+
+                continue;
+            }
+            $fieldName = (string) ($fieldObj['name'] ?? '');
+            if ($fieldName !== '' && ! current_user_can('edit_post_meta', $postId, $fieldName)) {
+                $errors[$keyStr] = 'You do not have permission to edit this ACF field.';
 
                 continue;
             }
@@ -60,11 +71,53 @@ trait AcfAware
             if (! $saved && $comparable) {
                 $after = acf_get_value($postId, $fieldObj);
                 if ($after === $stored && $after != $value) {
-                    $errors[(string) $key] = 'ACF did not save the value.';
+                    $errors[$keyStr] = 'ACF did not save the value.';
                 }
             }
         }
 
         return $errors;
+    }
+
+    /**
+     * Top-level ACF fields from active field groups whose location rules match
+     * the given post and current user, indexed by both field key and field name.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    private static function allowedAcfFieldsForPost(int $postId): array
+    {
+        if (! function_exists('acf_get_field_groups') || ! function_exists('acf_get_fields')) {
+            return [];
+        }
+
+        $postType = get_post_type($postId);
+        if (! is_string($postType) || $postType === '') {
+            return [];
+        }
+
+        $groups = acf_get_field_groups([
+            'post_id' => $postId,
+            'post_type' => $postType,
+        ]);
+
+        $allowed = [];
+        foreach ((array) $groups as $group) {
+            if (empty($group['active'])) {
+                continue;
+            }
+
+            foreach ((array) acf_get_fields($group) as $field) {
+                if (! is_array($field) || empty($field['key'])) {
+                    continue;
+                }
+                $allowed[(string) $field['key']] = $field;
+                if (! empty($field['name'])) {
+                    $allowed[(string) $field['name']] = $field;
+                }
+            }
+        }
+
+        return $allowed;
     }
 }

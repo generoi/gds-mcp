@@ -126,6 +126,8 @@ final class CapabilityPolicy
             'gds/strings-update' => $manage,
             'gds/activity-query' => $manage,
             'gds/redirects-manage' => $manage,
+            'gds/nav-menu-items-list' => $theme,
+            'gds/nav-menu-items-read' => $theme,
             'gds/nav-menu-items-create' => $theme,
             'gds/nav-menu-items-update' => $theme,
             'gds/nav-menu-items-delete' => $theme,

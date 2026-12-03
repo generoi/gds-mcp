@@ -55,6 +55,18 @@ final class Authorize
             )));
         }
 
+        if (! current_user_can(Server::capability())) {
+            self::fail(
+                sprintf(
+                    /* translators: %s: WordPress user login name. */
+                    __('Your account (%s) is not allowed to connect an MCP client to this site.', 'gds-mcp'),
+                    wp_get_current_user()->user_login
+                ),
+                $redirectUri,
+                $params['state']
+            );
+        }
+
         if ($params['response_type'] !== 'code') {
             self::reject($redirectUri, $params['state'], 'unsupported_response_type');
         }
@@ -66,18 +78,6 @@ final class Authorize
         $resource = Metadata::resolveResource($params['resource']);
         if ($resource === null) {
             self::reject($redirectUri, $params['state'], 'invalid_target', 'Unknown MCP resource.');
-        }
-
-        if (! current_user_can(Server::capability())) {
-            self::fail(
-                sprintf(
-                    /* translators: %s: WordPress user login name. */
-                    __('Your account (%s) is not allowed to connect an MCP client to this site.', 'gds-mcp'),
-                    wp_get_current_user()->user_login
-                ),
-                $redirectUri,
-                $params['state']
-            );
         }
 
         if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {

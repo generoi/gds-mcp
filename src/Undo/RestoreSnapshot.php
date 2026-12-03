@@ -57,12 +57,179 @@ final class RestoreSnapshot
         $kind = (string) ($snapshot['kind'] ?? '');
         $data = (array) ($snapshot['data'] ?? []);
 
+        // Verify the caller still holds the capability required for this
+        // mutation: roles and per-object permissions can change between the
+        // original write and the undo.
+        if ($denied = self::authorize($kind, $data)) {
+            return $denied;
+        }
+
         // Nothing is undone over changes made since.
         if ($changed = UndoGuard::check($kind, $data)) {
             return $changed;
         }
 
         return self::dispatch($kind, $data);
+    }
+
+    /**
+     * Check whether the current user is permitted to replay a snapshot.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private static function authorize(string $kind, array $data, int $depth = 0): ?WP_Error
+    {
+        if ($depth > 5) {
+            return new WP_Error('restore_failed', 'Nested bulk undo depth limit exceeded.');
+        }
+
+        $denied = static fn (string $message = 'You do not have permission to undo this change.'): WP_Error => new WP_Error('forbidden', $message, ['status' => 403]);
+
+        switch ($kind) {
+            case 'restore-post':
+            case 'restore-post-content':
+            case 'restore-post-partial':
+                $id = (int) ($data['id'] ?? 0);
+                $post = $id > 0 ? get_post($id) : null;
+                if (! $post) {
+                    return current_user_can('edit_posts') ? null : $denied();
+                }
+                if (! current_user_can('edit_post', $id)) {
+                    return $denied();
+                }
+                $targetStatus = $kind === 'restore-post'
+                    ? (string) (($data['post']['post_status'] ?? ''))
+                    : (string) ($data['status'] ?? '');
+                if (in_array($targetStatus, ['publish', 'private', 'future'], true) && $targetStatus !== $post->post_status) {
+                    $typeObj = get_post_type_object($post->post_type);
+                    $publishCap = $typeObj ? (string) $typeObj->cap->publish_posts : 'publish_posts';
+                    if (! current_user_can($publishCap)) {
+                        return $denied();
+                    }
+                }
+                if ($kind === 'restore-post-partial'
+                    && class_exists(\WPSEO_Options::class)
+                    && \WPSEO_Options::get('disableadvanced_meta')) {
+                    $metaKeys = array_keys((array) ($data['meta_prev'] ?? []));
+                    $advancedMeta = ['_yoast_wpseo_meta-robots-noindex', '_yoast_wpseo_meta-robots-nofollow', '_yoast_wpseo_canonical'];
+                    if (array_intersect($metaKeys, $advancedMeta) !== [] && ! current_user_can('wpseo_edit_advanced_metadata')) {
+                        return $denied();
+                    }
+                }
+
+                return null;
+
+            case 'untrash':
+            case 'trash':
+            case 'trash-translation':
+            case 'delete-attachment':
+                $id = (int) ($data['id'] ?? 0);
+                $post = $id > 0 ? get_post($id) : null;
+                if (! $post) {
+                    return current_user_can('delete_posts') ? null : $denied();
+                }
+
+                return current_user_can('delete_post', $id) ? null : $denied();
+
+            case 'restore-menu-order':
+            case 'delete-menu-item':
+            case 'recreate-menu-item':
+                return current_user_can('edit_theme_options') ? null : $denied();
+
+            case 'restore-term':
+            case 'delete-term':
+            case 'recreate-term':
+            case 'restore-term-seo':
+                $taxonomy = (string) ($data['taxonomy'] ?? '');
+                if ($taxonomy === 'nav_menu') {
+                    return current_user_can('edit_theme_options') ? null : $denied();
+                }
+                $termId = (int) ($data['term_id'] ?? $data['id'] ?? 0);
+                $taxObj = $taxonomy !== '' ? get_taxonomy($taxonomy) : null;
+                if ($kind === 'recreate-term') {
+                    $cap = $taxObj ? (string) $taxObj->cap->manage_terms : 'manage_categories';
+
+                    return current_user_can($cap) ? null : $denied();
+                }
+                $metaCap = $kind === 'delete-term' ? 'delete_term' : 'edit_term';
+                $fallbackCap = $taxObj
+                    ? (string) ($kind === 'delete-term' ? $taxObj->cap->delete_terms : $taxObj->cap->edit_terms)
+                    : 'manage_categories';
+                $allowed = $termId > 0 && $taxonomy !== '' && term_exists($termId, $taxonomy)
+                    ? current_user_can($metaCap, $termId)
+                    : current_user_can($fallbackCap);
+                if (! $allowed) {
+                    return $denied();
+                }
+                if ($kind === 'restore-term-seo'
+                    && class_exists(\WPSEO_Options::class)
+                    && \WPSEO_Options::get('disableadvanced_meta')) {
+                    $keys = array_keys((array) ($data['prev'] ?? []));
+                    if (array_intersect($keys, ['wpseo_noindex', 'wpseo_canonical']) !== []
+                        && ! current_user_can('wpseo_edit_advanced_metadata')) {
+                        return $denied();
+                    }
+                }
+
+                return null;
+
+            case 'restore-translation-link':
+                $snapshot = TranslationLinkBeforeSnapshot::fromArray($data);
+                if ($snapshot->before === []) {
+                    return current_user_can('edit_posts') ? null : $denied();
+                }
+                foreach ($snapshot->before as $row) {
+                    $post = get_post($row->id);
+                    if ($post && ! current_user_can('edit_post', $row->id)) {
+                        return $denied();
+                    }
+                }
+
+                return null;
+
+            case 'restore-form':
+            case 'delete-form':
+            case 'restore-feed':
+            case 'delete-feed':
+            case 'recreate-feed':
+            case 'restore-redirect':
+            case 'restore-string':
+                return current_user_can('manage_options') ? null : $denied();
+
+            case 'bulk':
+                $items = array_values(array_filter(
+                    (array) ($data['items'] ?? []),
+                    fn ($item) => is_array($item) && ! empty($item['kind'])
+                ));
+                if ($items === []) {
+                    return current_user_can('edit_posts') ? null : $denied();
+                }
+                foreach ($items as $item) {
+                    if ($err = self::authorize((string) $item['kind'], (array) ($item['data'] ?? []), $depth + 1)) {
+                        return $err;
+                    }
+                }
+
+                return null;
+
+            default:
+                return current_user_can('edit_posts') ? null : $denied();
+        }
+    }
+
+    /**
+     * Unserialize a captured meta string without allowing arbitrary PHP class
+     * instantiation (prevents object-injection gadget chains if a snapshot is
+     * tampered with).
+     */
+    private static function safeUnserialize(string $value): mixed
+    {
+        if (! is_serialized($value)) {
+            return $value;
+        }
+
+        // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- allowed_classes is explicitly restricted.
+        return @unserialize(trim($value), ['allowed_classes' => [\stdClass::class]]);
     }
 
     /**
@@ -147,7 +314,7 @@ final class RestoreSnapshot
             }
             delete_post_meta($snapshot->id, $key);
             foreach ($values as $value) {
-                add_post_meta($snapshot->id, $key, wp_slash(maybe_unserialize($value)));
+                add_post_meta($snapshot->id, wp_slash((string) $key), wp_slash(self::safeUnserialize($value)));
             }
         }
         // A key added since the snapshot is removed only when the snapshot
@@ -271,7 +438,7 @@ final class RestoreSnapshot
             // plain strings, written back as they are); add_post_meta
             // re-serializes as needed but also unslashes, hence wp_slash().
             foreach ($values as $value) {
-                add_post_meta($snapshot->id, $key, wp_slash($snapshot->serialized ? maybe_unserialize($value) : $value));
+                add_post_meta($snapshot->id, wp_slash((string) $key), wp_slash($snapshot->serialized ? self::safeUnserialize($value) : $value));
             }
         }
 
@@ -289,6 +456,17 @@ final class RestoreSnapshot
         $updated = $snapshot->status !== '' ? wp_update_post(wp_slash($postarr), true) : null;
         if (is_wp_error($updated)) {
             return new WP_Error('restore_failed', "The meta of post {$snapshot->id} was restored, but not its status: ".$updated->get_error_message());
+        }
+
+        // If Yoast SEO meta was restored without a status save, refresh Yoast's
+        // indexable and memoized context so reads and caches see the revert.
+        if ($snapshot->status === '' && defined('WPSEO_VERSION')) {
+            foreach (array_keys($snapshot->metaPrev) as $key) {
+                if (str_starts_with((string) $key, '_yoast_wpseo_')) {
+                    SeoFields::touchPost($snapshot->id);
+                    break;
+                }
+            }
         }
 
         return ['restored' => 'post', 'id' => $snapshot->id];
@@ -533,7 +711,7 @@ final class RestoreSnapshot
         }
         foreach ($snapshot->meta as $key => $values) {
             foreach ($values as $value) {
-                add_term_meta($snapshot->termId, $key, wp_slash(maybe_unserialize($value)));
+                add_term_meta($snapshot->termId, wp_slash((string) $key), wp_slash(self::safeUnserialize($value)));
             }
         }
         if ($snapshot->menu !== null) {
@@ -1035,7 +1213,7 @@ final class RestoreSnapshot
         }
         foreach ($meta as $key => $values) {
             foreach ((array) $values as $value) {
-                add_term_meta($termId, $key, wp_slash(maybe_unserialize($value)));
+                add_term_meta($termId, wp_slash((string) $key), wp_slash(self::safeUnserialize($value)));
             }
         }
     }

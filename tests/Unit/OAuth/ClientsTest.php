@@ -64,6 +64,12 @@ class ClientsTest extends TestCase
         $this->assertFalse(Clients::isAllowedRedirectUri('javascript:alert(1)'));
         // A fragment would let a client smuggle the code somewhere else.
         $this->assertFalse(Clients::isAllowedRedirectUri('https://claude.ai/cb#/../evil'));
+        $this->assertFalse(Clients::isAllowedRedirectUri('https://claude.ai/cb#0'));
+        $this->assertFalse(Clients::isAllowedRedirectUri('https://claude.ai/cb#'));
+        // Userinfo and backslashes create PHP-vs-browser parser differentials.
+        $this->assertFalse(Clients::isAllowedRedirectUri('https://evil.com\\@claude.ai/cb'));
+        $this->assertFalse(Clients::isAllowedRedirectUri('https://user@claude.ai/cb'));
+        $this->assertFalse(Clients::isAllowedRedirectUri('https://.consent.azure-apim.net/cb'));
     }
 
     public function test_registered_uri_matches_exactly(): void
@@ -81,8 +87,9 @@ class ClientsTest extends TestCase
         $client = ['redirect_uris' => ['http://localhost/callback']];
 
         $this->assertTrue(Clients::matchRedirectUri($client, 'http://localhost:3118/callback'));
-        $this->assertTrue(Clients::matchRedirectUri($client, 'http://localhost:59123/callback'));
+        $this->assertTrue(Clients::matchRedirectUri($client, 'http://LOCALHOST:59123/callback'));
         $this->assertFalse(Clients::matchRedirectUri($client, 'http://localhost:3118/other'));
+        $this->assertFalse(Clients::matchRedirectUri($client, 'http://localhost:3118/callback?injected=1'));
         $this->assertFalse(Clients::matchRedirectUri($client, 'http://127.0.0.1:3118/callback'));
     }
 }

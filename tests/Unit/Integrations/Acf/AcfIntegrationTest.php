@@ -215,4 +215,50 @@ class AcfIntegrationTest extends WP_UnitTestCase
 
         $this->assertSame([], get_post_meta($postId, 'kses_field'));
     }
+
+    public function test_content_update_enforces_acf_location_rules_role_and_active_status(): void
+    {
+        acf_add_local_field_group([
+            'key' => 'group_page_only',
+            'title' => 'Page Only',
+            'fields' => [['key' => 'field_page_only', 'label' => 'Page Only', 'name' => 'page_only_field', 'type' => 'text']],
+            'location' => [[['param' => 'post_type', 'operator' => '==', 'value' => 'page']]],
+            'active' => true,
+        ]);
+        acf_add_local_field_group([
+            'key' => 'group_admin_only',
+            'title' => 'Admin Only',
+            'fields' => [['key' => 'field_admin_only', 'label' => 'Admin Only', 'name' => 'admin_only_field', 'type' => 'text']],
+            'location' => [[
+                ['param' => 'post_type', 'operator' => '==', 'value' => 'post'],
+                ['param' => 'current_user_role', 'operator' => '==', 'value' => 'administrator'],
+            ]],
+            'active' => true,
+        ]);
+        acf_add_local_field_group([
+            'key' => 'group_inactive',
+            'title' => 'Inactive',
+            'fields' => [['key' => 'field_inactive', 'label' => 'Inactive', 'name' => 'inactive_field', 'type' => 'text']],
+            'location' => [[['param' => 'post_type', 'operator' => '==', 'value' => 'post']]],
+            'active' => false,
+        ]);
+
+        // setUp() runs as editor (not administrator).
+        $postId = self::factory()->post->create(['post_status' => 'publish']);
+
+        $result = (new GenericPostTypeAbility)->executeUpdate([
+            'type' => 'posts',
+            'id' => $postId,
+            'fields' => [
+                'page_only_field' => 'nope',
+                'admin_only_field' => 'escalated',
+                'inactive_field' => 'dead',
+            ],
+        ]);
+
+        $this->assertSame(['page_only_field', 'admin_only_field', 'inactive_field'], array_keys($result['fields_errors'] ?? []));
+        $this->assertSame('', get_post_meta($postId, 'page_only_field', true));
+        $this->assertSame('', get_post_meta($postId, 'admin_only_field', true));
+        $this->assertSame('', get_post_meta($postId, 'inactive_field', true));
+    }
 }

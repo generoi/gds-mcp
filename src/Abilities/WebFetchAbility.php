@@ -494,7 +494,7 @@ final class WebFetchAbility
      *
      * @param  array<string, mixed>  $allowlist
      */
-    private static function hostMatchesAllowlist(string $host, array $allowlist): bool
+    public static function hostMatchesAllowlist(string $host, array $allowlist): bool
     {
         $host = strtolower($host);
         foreach ($allowlist as $allowed) {

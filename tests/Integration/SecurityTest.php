@@ -146,6 +146,30 @@ class SecurityTest extends AbilityTestCase
         $this->assertSame('safe_value', get_post_meta($postId, 'safe_key', true));
     }
 
+    public function test_bulk_update_blocks_backslash_prefixed_protected_meta_keys(): void
+    {
+        wp_set_current_user($this->editorId);
+        $postId = $this->createPost([
+            'post_type' => 'post',
+            'post_status' => 'publish',
+        ]);
+        update_post_meta($postId, '_wp_page_template', 'keep.php');
+
+        // Backslash-prefixed keys used to pass is_protected_meta() before
+        // update_metadata()/delete_metadata() called wp_unslash() on the key.
+        $this->assertAbilityError('gds/posts-bulk-update', [
+            'post_ids' => [$postId],
+            'set_meta' => ['\_wp_page_template' => 'hacked.php'],
+        ], 'bulk_update_failed');
+        $this->assertSame('keep.php', get_post_meta($postId, '_wp_page_template', true));
+
+        $this->assertAbilityError('gds/posts-bulk-update', [
+            'post_ids' => [$postId],
+            'delete_meta' => ['\_wp_page_template'],
+        ], 'bulk_update_failed');
+        $this->assertSame('keep.php', get_post_meta($postId, '_wp_page_template', true));
+    }
+
     // ── Content CRUD (REST-delegated) ─────────────────────────────
 
     // A contributor passes the abilities' gate (edit_posts), so these reach
@@ -311,5 +335,29 @@ class SecurityTest extends AbilityTestCase
         wp_set_current_user(0);
 
         $this->assertAbilityError('gds/content-list', ['type' => 'posts', 'per_page' => 1], 'ability_invalid_permissions');
+    }
+
+    public function test_rest_abilities_run_strips_undo_envelope(): void
+    {
+        wp_set_current_user($this->editorId);
+        $postId = $this->createPost([
+            'post_type' => 'post',
+            'post_status' => 'publish',
+            'post_title' => 'Before',
+        ]);
+        update_post_meta($postId, '_secret_internal_meta', 'top-secret');
+
+        $request = new \WP_REST_Request('POST', '/wp-abilities/v1/abilities/gds/content-update/run');
+        $request->set_header('Content-Type', 'application/json');
+        $request->set_body((string) wp_json_encode([
+            'input' => ['type' => 'posts', 'id' => $postId, 'title' => 'After'],
+        ]));
+
+        $response = rest_do_request($request);
+
+        $this->assertSame(200, $response->get_status());
+        $data = (array) $response->get_data();
+        $this->assertArrayNotHasKey('_undo', $data, 'Raw _undo snapshots must never leak over /wp-abilities/v1 REST.');
+        $this->assertStringNotContainsString('top-secret', (string) wp_json_encode($data));
     }
 }

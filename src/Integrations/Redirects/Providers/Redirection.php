@@ -43,6 +43,13 @@ final class Redirection
      */
     public static function create(string $from, string $to, array $input): array|WP_Error
     {
+        $isRelativeTo = preg_match('#^/(?![/\\\\])#', $to) === 1 && ! str_contains($to, '\\');
+        $scheme = strtolower((string) wp_parse_url($to, PHP_URL_SCHEME));
+        $isHttpTo = in_array($scheme, ['http', 'https'], true) && (string) wp_parse_url($to, PHP_URL_HOST) !== '' && ! str_contains($to, '\\');
+        if (preg_match('/[\x00-\x1F\x7F]/', $from.$to) === 1 || (! $isRelativeTo && ! $isHttpTo)) {
+            return new WP_Error('invalid_to', '"to" must be a relative path or an http/https URL.');
+        }
+
         $redirect = Red_Item::create([
             'url' => $from,
             'action_data' => ['url' => $to],

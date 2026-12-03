@@ -150,21 +150,47 @@ final class ManageRedirectsAbility
      */
     private function handleCreate(string $provider, array $input): array|WP_Error
     {
-        $from = $input['from'] ?? '';
-        $to = $input['to'] ?? '';
+        $from = (string) ($input['from'] ?? '');
+        $to = (string) ($input['to'] ?? '');
 
-        if (empty($from) || empty($to)) {
+        if ($from === '' || $to === '') {
             return new WP_Error('missing_fields', 'Both "from" and "to" are required.');
         }
 
-        // Validate "from" is a path or post ID (not a full external URL).
-        if (! is_numeric($from) && ! str_starts_with($from, '/')) {
+        if (preg_match('/[\x00-\x1F\x7F]/', $from) === 1 || preg_match('/[\x00-\x1F\x7F]/', $to) === 1) {
+            return new WP_Error('invalid_redirect', 'Redirect paths and URLs must not contain control characters.');
+        }
+
+        // Validate "from" is a single-slash relative path or numeric post ID.
+        if (! ctype_digit($from) && (preg_match('#^/(?![/\\\\])#', $from) !== 1 || str_contains($from, '\\'))) {
             return new WP_Error('invalid_from', '"from" must be a relative path (e.g. /old-page) or a post ID.');
         }
 
-        // Validate "to" is a URL or relative path.
-        if (! str_starts_with($to, '/') && ! filter_var($to, FILTER_VALIDATE_URL)) {
-            return new WP_Error('invalid_to', '"to" must be a valid URL or relative path.');
+        // Refuse redirecting core site entry points that would lock out admin
+        // or REST access.
+        $normalizedFrom = strtolower(rtrim($from, '/'));
+        if (! ctype_digit($from)
+            && ($normalizedFrom === ''
+                || $normalizedFrom === '/wp-admin'
+                || str_starts_with($normalizedFrom, '/wp-admin/')
+                || $normalizedFrom === '/wp-login.php'
+                || $normalizedFrom === '/wp-json'
+                || str_starts_with($normalizedFrom, '/wp-json/'))) {
+            return new WP_Error('reserved_from', sprintf('Refusing to redirect reserved site path "%s".', $from));
+        }
+
+        // Validate "to" is either a single-slash relative path (no protocol-
+        // relative `//host` or backslash tricks) or an http/https URL.
+        $isRelativeTo = preg_match('#^/(?![/\\\\])#', $to) === 1 && ! str_contains($to, '\\');
+        $scheme = strtolower((string) wp_parse_url($to, PHP_URL_SCHEME));
+        $host = (string) wp_parse_url($to, PHP_URL_HOST);
+        $isHttpTo = in_array($scheme, ['http', 'https'], true)
+            && $host !== ''
+            && ! str_contains($to, '\\')
+            && filter_var($to, FILTER_VALIDATE_URL) !== false;
+
+        if (! $isRelativeTo && ! $isHttpTo) {
+            return new WP_Error('invalid_to', '"to" must be a relative path or an http/https URL.');
         }
 
         $result = $provider::create($from, $to, $input);

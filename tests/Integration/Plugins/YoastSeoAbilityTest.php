@@ -273,4 +273,30 @@ class YoastSeoAbilityTest extends AbilityTestCase
         ], 'invalid_canonical');
         $this->assertSame('https://example.com/keep/', get_post_meta($postId, '_yoast_wpseo_canonical', true));
     }
+
+    public function test_post_seo_update_does_not_strip_unfiltered_html_for_authors(): void
+    {
+        $author = self::factory()->user->create(['role' => 'author']);
+        $html = '<p>Watch:</p><iframe src="https://example.com/embed"></iframe>';
+        $postId = self::factory()->post->create([
+            'post_author' => $author,
+            'post_status' => 'publish',
+            'post_content' => $html,
+        ]);
+
+        wp_set_current_user($author);
+        kses_init();
+        try {
+            $this->assertAbilitySuccess('gds/seo-update', [
+                'object_type' => 'post',
+                'id' => $postId,
+                'fields' => ['title' => 'Author SEO Title'],
+            ]);
+        } finally {
+            kses_remove_filters();
+        }
+
+        clean_post_cache($postId);
+        $this->assertSame($html, get_post($postId)->post_content, 'Updating SEO fields must not run KSES on post_content.');
+    }
 }
