@@ -165,6 +165,9 @@ jobs:
           COMMERCIAL: ${{ steps.commercial.outputs.enabled }}
         run: |
           set -euo pipefail
+          if [ "$COMMERCIAL" = "true" ]; then
+            pnpm exec wp-env run cli wp plugin activate polylang-pro --skip-plugins
+          fi
           pnpm exec wp-env run cli wp rewrite structure '/%postname%/' --hard
           ACTIVE=$(pnpm exec wp-env run cli wp eval 'echo implode("\n", get_option("active_plugins", []));')
           echo "cli active plugins:"
