@@ -49,7 +49,7 @@ class McpProtocolTest extends AbilityTestCase
             $this->markTestSkipped('No MCP servers registered.');
         }
 
-        $server = reset($servers);
+        $server = McpAdapter::instance()->get_server('mcp-adapter-default-server') ?: reset($servers);
         $this->route = '/'.$server->get_server_route_namespace().'/'.$server->get_server_route();
 
         $init = $this->post([
@@ -198,12 +198,13 @@ class McpProtocolTest extends AbilityTestCase
     {
         $list = $this->rpc('resources/list');
         $uris = array_column($list['resources'] ?? [], 'uri');
-        $this->assertContains('site://pages', $uris);
-        $this->assertContains('blocks://catalog', $uris);
-        $this->assertContains('theme://json', $uris);
+        $debug = 'resources/list returned: '.wp_json_encode($list);
+        $this->assertContains('site://pages', $uris, $debug);
+        $this->assertContains('blocks://catalog', $uris, $debug);
+        $this->assertContains('theme://json', $uris, $debug);
 
         $read = $this->rpc('resources/read', ['uri' => 'site://pages']);
-        $this->assertNotEmpty($read['contents'] ?? []);
+        $this->assertNotEmpty($read['contents'] ?? [], 'resources/read returned: '.wp_json_encode($read));
         $decoded = json_decode((string) ($read['contents'][0]['text'] ?? ''), true);
         $this->assertIsArray($decoded);
     }
