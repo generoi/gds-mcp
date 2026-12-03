@@ -102,7 +102,38 @@ final class Metadata
 
         $resource = untrailingslashit($resource);
 
+        if ($resource === Server::origin()) {
+            return self::originResource();
+        }
+
         return in_array($resource, $resources, true) ? $resource : null;
+    }
+
+    /**
+     * The MCP endpoint the site's origin stands for, as the `resource` of the
+     * root protected resource document.
+     *
+     * RFC 9728 §3.3 has that document name the origin, so a client that found
+     * only it asks for a token for the origin. That is taken to mean the
+     * adapter's default server and nothing else: never another server, and
+     * never a fallback when the default one is not offered, which would let
+     * the same request bind to a different endpoint depending on what else is
+     * installed. A grant made this way records the endpoint, not the origin,
+     * so the token's audience is exactly that of a client that named it.
+     *
+     * Null on a site in a subdirectory: the origin there is shared with
+     * whatever else is served from it — the other sites of a network, among
+     * them — and does not identify this site.
+     */
+    public static function originResource(): ?string
+    {
+        if (Server::homePath() !== '') {
+            return null;
+        }
+
+        $default = self::defaultResource();
+
+        return $default !== null && in_array($default, self::resources(), true) ? $default : null;
     }
 
     private static function defaultResource(): ?string
@@ -270,11 +301,23 @@ final class Metadata
     {
         Server::handlePreflight('GET');
 
-        $resource = self::resolveResource($suffix === '' ? null : Server::origin().$suffix);
+        // RFC 9728 §3.3: the document's `resource` must be the identifier its
+        // URL was derived from, which for the bare document is the origin.
+        // Clients reaching the MCP endpoint are pointed at the path-suffixed
+        // one by its 401 challenge instead.
+        if ($suffix === '') {
+            if (self::originResource() === null) {
+                throw Server::error('not_found', 'Unknown protected resource.', 404);
+            }
+
+            self::sendProtectedResource(Server::origin());
+        }
+
+        $resource = self::resolveResource(Server::origin().$suffix);
 
         // The suffix may be a route rather than a path — see
         // protectedResourceUrl() for the sites where it is.
-        if ($resource === null && $suffix !== '') {
+        if ($resource === null) {
             foreach (self::resources() as $candidate) {
                 if (self::routeOf($candidate) === untrailingslashit($suffix)) {
                     $resource = $candidate;
@@ -288,6 +331,14 @@ final class Metadata
             throw Server::error('not_found', 'Unknown protected resource.', 404);
         }
 
+        self::sendProtectedResource($resource);
+    }
+
+    /**
+     * @return never
+     */
+    private static function sendProtectedResource(string $resource): void
+    {
         throw ResponseException::json([
             'resource' => $resource,
             'authorization_servers' => [Server::issuer()],
