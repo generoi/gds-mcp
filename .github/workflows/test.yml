@@ -111,6 +111,8 @@ jobs:
       # Mount our plugin, mcp-adapter, the E2E mu-plugin, the free wordpress.org
       # integration plugins, and (when available) the commercial plugins
       # downloaded from Genero's private Packagist.
+      # Keep polylang-pro last: once active, Polylang Pro causes subsequent
+      # `wp plugin` commands in wp-env's activation loop to exit early.
       - name: Configure wp-env for CI
         env:
           COMMERCIAL: ${{ steps.commercial.outputs.enabled }}
@@ -124,12 +126,12 @@ jobs:
               ".",
               "./.ci-plugins/vendor/generoi/gravityforms",
               "./.ci-plugins/vendor/generoi/gravityformswebhooks",
-              "./.ci-plugins/vendor/generoi/polylang-pro",
               "./.ci-plugins/vendor/generoi/advanced-custom-fields-pro",
               "https://downloads.wordpress.org/plugin/wordpress-seo.latest-stable.zip",
               "https://downloads.wordpress.org/plugin/safe-redirect-manager.latest-stable.zip",
               "https://downloads.wordpress.org/plugin/redirection.latest-stable.zip",
-              "https://downloads.wordpress.org/plugin/stream.latest-stable.zip"
+              "https://downloads.wordpress.org/plugin/stream.latest-stable.zip",
+              "./.ci-plugins/vendor/generoi/polylang-pro"
             ],
             "env": {
               "development": {
@@ -151,11 +153,19 @@ jobs:
         run: pnpm run env:start
 
       - name: Configure permalinks and verify mounted plugins
+        env:
+          COMMERCIAL: ${{ steps.commercial.outputs.enabled }}
         run: |
           set -euo pipefail
           pnpm exec wp-env run cli wp rewrite structure '/%postname%/' --hard
-          pnpm exec wp-env run tests-cli wp eval 'echo "tests-cli active:\n" . implode("\n", get_option("active_plugins", [])) . "\n";'
-          pnpm exec wp-env run cli wp eval 'echo "cli active:\n" . implode("\n", get_option("active_plugins", [])) . "\n";'
+          ACTIVE=$(pnpm exec wp-env run cli wp eval 'echo implode("\n", get_option("active_plugins", []));')
+          echo "cli active plugins:"
+          echo "$ACTIVE"
+          if [ "$COMMERCIAL" = "true" ]; then
+            for slug in gravityforms gravityformswebhooks advanced-custom-fields-pro polylang-pro wordpress-seo; do
+              echo "$ACTIVE" | grep -q "^${slug}" || { echo "::error::Expected plugin ${slug} to be active on cli"; exit 1; }
+            done
+          fi
 
       - name: Run PHPUnit
         run: pnpm run test:php

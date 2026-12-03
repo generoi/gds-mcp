@@ -58,7 +58,7 @@ export async function authorizeViaBrowser(
   const wwwAuth = challenge.headers()['www-authenticate'] ?? '';
   const metaMatch = wwwAuth.match(/resource_metadata="([^"]+)"/);
   expect(metaMatch, `Expected resource_metadata in WWW-Authenticate: ${wwwAuth}`).not.toBeNull();
-  expect(wwwAuth).toContain('scope="mcp"');
+  expect(wwwAuth).toMatch(/scope="[^"]*\bmcp\b[^"]*"/);
 
   const protectedRes = await request.get(metaMatch![1]);
   expect(protectedRes.status()).toBe(200);
@@ -100,7 +100,7 @@ export async function authorizeViaBrowser(
   authUrl.searchParams.set('client_id', client.client_id);
   authUrl.searchParams.set('redirect_uri', CALLBACK_URI);
   authUrl.searchParams.set('state', state);
-  authUrl.searchParams.set('scope', 'mcp');
+  authUrl.searchParams.set('scope', 'mcp offline_access');
   authUrl.searchParams.set('resource', protectedDoc.resource);
   authUrl.searchParams.set('code_challenge', codeChallenge);
   authUrl.searchParams.set('code_challenge_method', 'S256');
