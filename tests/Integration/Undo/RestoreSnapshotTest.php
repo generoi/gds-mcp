@@ -116,7 +116,7 @@ class RestoreSnapshotTest extends TestCase
     {
         $id = self::factory()->post->create();
         $before = Snapshot::postFields($id)->toArray();
-        $before['meta']['crafted_obj'] = ['O:14:"DateTimeImmutable":0:{}'];
+        $before['meta']['crafted_obj'] = ['O:17:"DateTimeImmutable":0:{}'];
 
         $this->assertNotWPError($this->restore('restore-post', $before));
 

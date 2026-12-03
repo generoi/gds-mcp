@@ -164,13 +164,37 @@ final class MediaUploadAbility
             return new WP_Error('invalid_url', 'URL must include a valid hostname.');
         }
 
-        // Same prompt-injection exfiltration guard as WebFetchAbility: over
-        // remote MCP / REST there is no human approval prompt, so outbound URL
-        // downloads are only allowed to hosts the site explicitly configured.
+        $allowlist = self::resolveHostAllowlist($host);
+        if (is_wp_error($allowlist)) {
+            return $allowlist;
+        }
+
+        $maxBytes = wp_max_upload_size() ?: 50 * 1024 * 1024;
+        $tmpFile = self::downloadToTempFile($url, $maxBytes, $allowlist);
+        if (is_wp_error($tmpFile)) {
+            return $tmpFile;
+        }
+
+        // Derive filename from URL if not provided.
+        $filename = $input['filename'] ?? basename((string) wp_parse_url($url, PHP_URL_PATH)) ?: 'download';
+        $filename = self::withExtension(sanitize_file_name($filename), $tmpFile);
+
+        return $this->sideloadAndRespond($tmpFile, $filename, $input);
+    }
+
+    /**
+     * Resolve the configured host allowlist and reject disallowed hosts for
+     * remote clients (mirroring WebFetchAbility's exfiltration boundary).
+     *
+     * @return array<int|string, mixed>|null|WP_Error
+     */
+    private static function resolveHostAllowlist(string $host): array|null|WP_Error
+    {
         $allowlist = apply_filters(
             'gds-mcp/media_upload_allowed_hosts',
             apply_filters('gds-mcp/web_fetch_allowed_hosts', null)
         );
+
         if (! is_array($allowlist) && RemoteClient::isActive()) {
             return new WP_Error(
                 'media_upload_url_not_configured',
@@ -178,23 +202,31 @@ final class MediaUploadAbility
                 ['status' => 403]
             );
         }
+
         if (is_array($allowlist) && ! WebFetchAbility::hostMatchesAllowlist($host, $allowlist)) {
             return new WP_Error('host_not_allowed', sprintf('Host "%s" is not in the media-upload allowlist.', $host), ['status' => 403]);
         }
 
-        $maxBytes = wp_max_upload_size() ?: 50 * 1024 * 1024;
-        $tmpFile = wp_tempnam($url);
+        return is_array($allowlist) ? $allowlist : null;
+    }
 
+    /**
+     * Stream a remote HTTPS file to a temp file, enforcing PublicUrlGuard,
+     * redirect-hop allowlist checks, and a streaming byte cap.
+     *
+     * @param  array<int|string, mixed>|null  $allowlist
+     */
+    private static function downloadToTempFile(string $url, int $maxBytes, ?array $allowlist): string|WP_Error
+    {
+        $tmpFile = wp_tempnam($url);
         $checkHop = static function ($hopUrl) use ($allowlist): void {
             $hopHost = (string) wp_parse_url((string) $hopUrl, PHP_URL_HOST);
             if (is_array($allowlist) && ! WebFetchAbility::hostMatchesAllowlist($hopHost, $allowlist)) {
                 throw new RequestsException(sprintf('Host "%s" is not in the media-upload allowlist.', $hopHost), 'gds_mcp_host_not_allowed');
             }
         };
-        add_action('requests-requests.before_request', $checkHop);
 
-        // Stream directly to disk with limit_response_size so cURL aborts
-        // mid-stream instead of filling /tmp before the size check runs.
+        add_action('requests-requests.before_request', $checkHop);
         try {
             $response = PublicUrlGuard::guard(fn () => wp_safe_remote_get($url, [
                 'timeout' => 30,
@@ -234,11 +266,7 @@ final class MediaUploadAbility
             ));
         }
 
-        // Derive filename from URL if not provided.
-        $filename = $input['filename'] ?? basename((string) wp_parse_url($url, PHP_URL_PATH)) ?: 'download';
-        $filename = self::withExtension(sanitize_file_name($filename), $tmpFile);
-
-        return $this->sideloadAndRespond($tmpFile, $filename, $input);
+        return $tmpFile;
     }
 
     /**

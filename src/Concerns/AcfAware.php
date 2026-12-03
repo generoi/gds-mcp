@@ -34,11 +34,6 @@ trait AcfAware
         // for users who may not post unfiltered HTML, so this does too.
         $allowUnfiltered = function_exists('acf_allow_unfiltered_html') ? acf_allow_unfiltered_html() : current_user_can('unfiltered_html');
 
-        // Build the allowlist from active field groups whose location rules
-        // match this post and current user (post_type, template, current_user_role,
-        // etc.), rather than acf_get_field()'s global lookup across all groups.
-        $allowedFields = self::allowedAcfFieldsForPost($postId);
-
         $errors = [];
         foreach ($fields as $key => $value) {
             $keyStr = (string) $key;
@@ -47,8 +42,10 @@ trait AcfAware
             if (! $allowUnfiltered) {
                 $value = map_deep($value, fn ($item) => is_string($item) ? wp_kses_post($item) : $item);
             }
-            $fieldObj = $allowedFields[$keyStr] ?? null;
-            if (! $fieldObj) {
+            // Only allow registered top-level ACF fields from an active field
+            // group whose location rules match this post and current user.
+            $fieldObj = acf_get_field($keyStr);
+            if (! is_array($fieldObj) || ! self::isFieldAllowedForPost($fieldObj, $postId)) {
                 $errors[$keyStr] = 'Not an active ACF field available for this post and user.';
 
                 continue;
@@ -80,44 +77,32 @@ trait AcfAware
     }
 
     /**
-     * Top-level ACF fields from active field groups whose location rules match
-     * the given post and current user, indexed by both field key and field name.
+     * Check that a field belongs directly to an active ACF field group whose
+     * location rules match this post and current user (post_type, template,
+     * current_user_role, etc.).
      *
-     * @return array<string, array<string, mixed>>
+     * @param  array<string, mixed>  $fieldObj
      */
-    private static function allowedAcfFieldsForPost(int $postId): array
+    private static function isFieldAllowedForPost(array $fieldObj, int $postId): bool
     {
-        if (! function_exists('acf_get_field_groups') || ! function_exists('acf_get_fields')) {
-            return [];
+        $parent = $fieldObj['parent'] ?? null;
+        if (! $parent || ! function_exists('acf_get_field_group') || ! function_exists('acf_get_field_group_visibility')) {
+            return false;
+        }
+
+        $group = acf_get_field_group($parent);
+        if (! is_array($group) || empty($group['active'])) {
+            return false;
         }
 
         $postType = get_post_type($postId);
         if (! is_string($postType) || $postType === '') {
-            return [];
+            return false;
         }
 
-        $groups = acf_get_field_groups([
+        return (bool) acf_get_field_group_visibility($group, [
             'post_id' => $postId,
             'post_type' => $postType,
         ]);
-
-        $allowed = [];
-        foreach ((array) $groups as $group) {
-            if (empty($group['active'])) {
-                continue;
-            }
-
-            foreach ((array) acf_get_fields($group) as $field) {
-                if (! is_array($field) || empty($field['key'])) {
-                    continue;
-                }
-                $allowed[(string) $field['key']] = $field;
-                if (! empty($field['name'])) {
-                    $allowed[(string) $field['name']] = $field;
-                }
-            }
-        }
-
-        return $allowed;
     }
 }

@@ -492,7 +492,7 @@ final class WebFetchAbility
      * Check whether a host matches any entry in the allowlist.
      * Entries may be exact hostnames or wildcards like "*.example.com".
      *
-     * @param  array<string, mixed>  $allowlist
+     * @param  array<int|string, mixed>  $allowlist
      */
     public static function hostMatchesAllowlist(string $host, array $allowlist): bool
     {

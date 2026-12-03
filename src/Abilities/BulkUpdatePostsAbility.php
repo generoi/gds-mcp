@@ -207,9 +207,7 @@ final class BulkUpdatePostsAbility
                 // into `_secret` after is_protected_meta() saw `\`.
                 foreach ($setMeta as $key => $value) {
                     $key = (string) $key;
-                    $unslashedKey = wp_unslash($key);
-                    if (! current_user_can('edit_post_meta', $post->ID, $key)
-                        || ($unslashedKey !== $key && ! current_user_can('edit_post_meta', $post->ID, $unslashedKey))) {
+                    if (! self::canTouchMeta('edit_post_meta', $post->ID, $key)) {
                         $errors[] = ['id' => $post->ID, 'error' => sprintf('You do not have permission to edit the meta key "%s".', $key)];
 
                         continue;
@@ -226,9 +224,7 @@ final class BulkUpdatePostsAbility
 
                 foreach ($deleteMeta as $key) {
                     $key = (string) $key;
-                    $unslashedKey = wp_unslash($key);
-                    if (! current_user_can('delete_post_meta', $post->ID, $key)
-                        || ($unslashedKey !== $key && ! current_user_can('delete_post_meta', $post->ID, $unslashedKey))) {
+                    if (! self::canTouchMeta('delete_post_meta', $post->ID, $key)) {
                         $errors[] = ['id' => $post->ID, 'error' => sprintf('You do not have permission to delete the meta key "%s".', $key)];
 
                         continue;
@@ -286,6 +282,17 @@ final class BulkUpdatePostsAbility
         }
 
         return $result;
+    }
+
+    private static function canTouchMeta(string $cap, int $postId, string $key): bool
+    {
+        if (! current_user_can($cap, $postId, $key)) {
+            return false;
+        }
+
+        $unslashed = wp_unslash($key);
+
+        return $unslashed === $key || current_user_can($cap, $postId, $unslashed);
     }
 
     /**

@@ -157,39 +157,19 @@ final class ManageRedirectsAbility
             return new WP_Error('missing_fields', 'Both "from" and "to" are required.');
         }
 
-        if (preg_match('/[\x00-\x1F\x7F]/', $from) === 1 || preg_match('/[\x00-\x1F\x7F]/', $to) === 1) {
+        if (self::hasControlChars($from) || self::hasControlChars($to)) {
             return new WP_Error('invalid_redirect', 'Redirect paths and URLs must not contain control characters.');
         }
 
-        // Validate "from" is a single-slash relative path or numeric post ID.
-        if (! ctype_digit($from) && (preg_match('#^/(?![/\\\\])#', $from) !== 1 || str_contains($from, '\\'))) {
+        if (! ctype_digit($from) && ! self::isSafeRelativePath($from)) {
             return new WP_Error('invalid_from', '"from" must be a relative path (e.g. /old-page) or a post ID.');
         }
 
-        // Refuse redirecting core site entry points that would lock out admin
-        // or REST access.
-        $normalizedFrom = strtolower(rtrim($from, '/'));
-        if (! ctype_digit($from)
-            && ($normalizedFrom === ''
-                || $normalizedFrom === '/wp-admin'
-                || str_starts_with($normalizedFrom, '/wp-admin/')
-                || $normalizedFrom === '/wp-login.php'
-                || $normalizedFrom === '/wp-json'
-                || str_starts_with($normalizedFrom, '/wp-json/'))) {
+        if (! ctype_digit($from) && self::isReservedSource($from)) {
             return new WP_Error('reserved_from', sprintf('Refusing to redirect reserved site path "%s".', $from));
         }
 
-        // Validate "to" is either a single-slash relative path (no protocol-
-        // relative `//host` or backslash tricks) or an http/https URL.
-        $isRelativeTo = preg_match('#^/(?![/\\\\])#', $to) === 1 && ! str_contains($to, '\\');
-        $scheme = strtolower((string) wp_parse_url($to, PHP_URL_SCHEME));
-        $host = (string) wp_parse_url($to, PHP_URL_HOST);
-        $isHttpTo = in_array($scheme, ['http', 'https'], true)
-            && $host !== ''
-            && ! str_contains($to, '\\')
-            && filter_var($to, FILTER_VALIDATE_URL) !== false;
-
-        if (! $isRelativeTo && ! $isHttpTo) {
+        if (! self::isSafeTarget($to)) {
             return new WP_Error('invalid_to', '"to" must be a relative path or an http/https URL.');
         }
 
@@ -208,5 +188,49 @@ final class ManageRedirectsAbility
         }
 
         return $result;
+    }
+
+    /**
+     * Accept a single-slash relative path or an http/https URL (rejecting
+     * protocol-relative `//host`, backslashes, control chars, and non-http
+     * schemes such as `javascript:` or `data:`).
+     */
+    public static function isSafeTarget(string $to): bool
+    {
+        if ($to === '' || self::hasControlChars($to) || str_contains($to, '\\')) {
+            return false;
+        }
+        if (self::isSafeRelativePath($to)) {
+            return true;
+        }
+
+        $scheme = strtolower((string) wp_parse_url($to, PHP_URL_SCHEME));
+        $host = (string) wp_parse_url($to, PHP_URL_HOST);
+
+        return in_array($scheme, ['http', 'https'], true)
+            && $host !== ''
+            && filter_var($to, FILTER_VALIDATE_URL) !== false;
+    }
+
+    private static function isSafeRelativePath(string $path): bool
+    {
+        return preg_match('#^/(?![/\\\\])#', $path) === 1 && ! str_contains($path, '\\');
+    }
+
+    private static function hasControlChars(string $value): bool
+    {
+        return preg_match('/[\x00-\x1F\x7F]/', $value) === 1;
+    }
+
+    private static function isReservedSource(string $from): bool
+    {
+        $normalized = strtolower(rtrim($from, '/'));
+
+        return $normalized === ''
+            || $normalized === '/wp-admin'
+            || str_starts_with($normalized, '/wp-admin/')
+            || $normalized === '/wp-login.php'
+            || $normalized === '/wp-json'
+            || str_starts_with($normalized, '/wp-json/');
     }
 }

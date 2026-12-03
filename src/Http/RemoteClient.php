@@ -30,20 +30,20 @@ final class RemoteClient
 
     public static function register(): void
     {
-        add_filter('rest_pre_dispatch', [self::class, 'enterRestDispatch'], 1, 3);
-        add_filter('rest_post_dispatch', [self::class, 'leaveRestDispatch'], 999, 3);
+        add_filter('rest_request_before_callbacks', [self::class, 'enterRestDispatch'], 1, 3);
+        add_filter('rest_request_after_callbacks', [self::class, 'leaveRestDispatch'], 999, 3);
     }
 
-    public static function enterRestDispatch(mixed $result, mixed $server, mixed $request): mixed
+    public static function enterRestDispatch(mixed $response, mixed $handler, mixed $request): mixed
     {
-        if ($request instanceof \WP_REST_Request && self::isAbilitiesRoute($request->get_route())) {
+        if (! is_wp_error($response) && $request instanceof \WP_REST_Request && self::isAbilitiesRoute($request->get_route())) {
             self::$abilitiesRestDepth++;
         }
 
-        return $result;
+        return $response;
     }
 
-    public static function leaveRestDispatch(mixed $response, mixed $server, mixed $request): mixed
+    public static function leaveRestDispatch(mixed $response, mixed $handler, mixed $request): mixed
     {
         if ($request instanceof \WP_REST_Request && self::isAbilitiesRoute($request->get_route()) && self::$abilitiesRestDepth > 0) {
             self::$abilitiesRestDepth--;
