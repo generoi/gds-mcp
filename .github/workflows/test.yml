@@ -60,25 +60,30 @@ jobs:
 
       # Authenticate against Genero's private Packagist when the org secret is
       # available (push & internal PRs). External forks gracefully fall back to
-      # the free wordpress.org plugin set.
+      # the free wordpress.org plugin set. (GitHub Actions disallows `secrets.*`
+      # in step `if:` directly, so probe via `env:` first.)
+      - name: Check Genero Packagist credentials
+        id: commercial
+        env:
+          COMPOSER_BOT_PRIVATE_KEY: ${{ secrets.COMPOSER_BOT_PRIVATE_KEY }}
+        run: |
+          if [ -n "$COMPOSER_BOT_PRIVATE_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Commercial plugins skipped::COMPOSER_BOT_PRIVATE_KEY is not available on this run; testing against free wordpress.org plugins only."
+          fi
+
       - name: Configure Composer auth for Genero Packagist
-        if: ${{ secrets.COMPOSER_BOT_PRIVATE_KEY != '' }}
+        if: steps.commercial.outputs.enabled == 'true'
         uses: generoi/github-actions/composer-auth@v2
         with:
           composer_bot_private_key: ${{ secrets.COMPOSER_BOT_PRIVATE_KEY }}
 
       - name: Install commercial plugins from Genero Packagist
-        id: commercial
-        env:
-          HAS_PACKAGIST_AUTH: ${{ secrets.COMPOSER_BOT_PRIVATE_KEY != '' }}
+        if: steps.commercial.outputs.enabled == 'true'
         run: |
           set -euo pipefail
-          if [ "$HAS_PACKAGIST_AUTH" != "true" ]; then
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Commercial plugins skipped::COMPOSER_BOT_PRIVATE_KEY is not available on this run; testing against free wordpress.org plugins only."
-            exit 0
-          fi
-
           mkdir -p .ci-plugins
           cat > .ci-plugins/composer.json <<'JSON'
           {
@@ -102,7 +107,6 @@ jobs:
           JSON
 
           composer --working-dir=.ci-plugins install --no-interaction --prefer-dist --no-scripts
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
 
       # Mount our plugin, mcp-adapter, the E2E mu-plugin, and (when available)
       # the commercial plugins downloaded from Genero's private Packagist.
