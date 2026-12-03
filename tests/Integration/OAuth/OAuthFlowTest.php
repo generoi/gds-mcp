@@ -1020,9 +1020,11 @@ class OAuthFlowTest extends TestCase
 
         // RFC 9728 §3.3: the resource is the identifier the document's URL
         // was derived from, which for the bare document is the origin.
-        $document = $this->capture(fn () => Metadata::serveProtectedResource(''))->data();
-        $this->assertSame(Server::origin(), $document['resource']);
-        $this->assertSame([untrailingslashit(home_url())], $document['authorization_servers']);
+        foreach (['', '/'] as $suffix) {
+            $document = $this->capture(fn () => Metadata::serveProtectedResource($suffix))->data();
+            $this->assertSame(Server::origin(), $document['resource']);
+            $this->assertSame([untrailingslashit(home_url())], $document['authorization_servers']);
+        }
 
         // The path-suffixed document, which the 401 challenge points at, still
         // names the endpoint.
@@ -1102,6 +1104,26 @@ class OAuthFlowTest extends TestCase
 
         $this->assertNull(Metadata::resolveResource(Server::origin()));
         $this->assertSame(404, $this->capture(fn () => Metadata::serveProtectedResource(''))->status);
+    }
+
+    public function test_a_slash_only_resource_is_refused_at_the_token_endpoint(): void
+    {
+        $verifier = 'verifier-'.wp_generate_password(43, false);
+        $client = $this->registerClient();
+        $code = $this->query($this->authorize($client['client_id'], $this->challenge($verifier))->location())['code'];
+
+        $_POST = [
+            'grant_type' => 'authorization_code',
+            'code' => $code,
+            'code_verifier' => $verifier,
+            'client_id' => $client['client_id'],
+            'redirect_uri' => self::REDIRECT_URI,
+            'resource' => '/',
+        ];
+        $response = $this->post([Token::class, 'handle']);
+
+        $this->assertSame(400, $response->status);
+        $this->assertSame('invalid_target', $response->data()['error']);
     }
 
     public function test_authorization_server_metadata_advertises_pkce_and_registration(): void

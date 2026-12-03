@@ -61,12 +61,14 @@ final class Token
         }
 
         // RFC 8707 §2.2: a token request may narrow the audience, never widen
-        // it beyond what the code was issued for. The origin is accepted only
-        // as the endpoint it stands for — see Metadata::originResource().
-        $resource = untrailingslashit(self::param('resource'));
-        $target = $resource === Server::origin() ? (string) Metadata::originResource() : $resource;
-        if ($resource !== '' && ! hash_equals((string) $payload['resource'], $target)) {
-            throw Server::error('invalid_target', 'The requested resource is not the one this code was issued for.');
+        // it beyond what the code was issued for. Resolved through Metadata so
+        // the origin alias and trailing-slash handling match Authorize.
+        $resource = self::param('resource');
+        if ($resource !== '') {
+            $target = Metadata::resolveResource($resource);
+            if ($target === null || ! hash_equals((string) $payload['resource'], $target)) {
+                throw Server::error('invalid_target', 'The requested resource is not the one this code was issued for.');
+            }
         }
 
         self::tokens((int) $payload['user'], (string) $payload['grant']);

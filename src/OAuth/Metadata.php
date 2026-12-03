@@ -26,16 +26,9 @@ final class Metadata
         $resources = [];
 
         if (class_exists(McpAdapter::class)) {
-            $adapter = McpAdapter::instance();
+            self::bootAdapter();
 
-            // Outside REST and WP-CLI the adapter defers server registration to
-            // rest_api_init, which never fires for the OAuth endpoints — those
-            // are ordinary front-end requests. init() guards against repeats.
-            if ($adapter->get_servers() === []) {
-                $adapter->init();
-            }
-
-            foreach ($adapter->get_servers() as $server) {
+            foreach (McpAdapter::instance()->get_servers() as $server) {
                 $resources[] = untrailingslashit(
                     rest_url($server->get_server_route_namespace().'/'.$server->get_server_route())
                 );
@@ -103,7 +96,7 @@ final class Metadata
         $resource = untrailingslashit($resource);
 
         if ($resource === Server::origin()) {
-            return self::originResource();
+            return self::originResource($resources);
         }
 
         return in_array($resource, $resources, true) ? $resource : null;
@@ -124,27 +117,53 @@ final class Metadata
      * Null on a site in a subdirectory: the origin there is shared with
      * whatever else is served from it — the other sites of a network, among
      * them — and does not identify this site.
+     *
+     * @param  string[]|null  $resources
      */
-    public static function originResource(): ?string
+    private static function originResource(?array $resources = null): ?string
     {
         if (Server::homePath() !== '') {
             return null;
         }
 
+        $resources ??= self::resources();
         $default = self::defaultResource();
 
-        return $default !== null && in_array($default, self::resources(), true) ? $default : null;
+        return $default !== null && in_array($default, $resources, true) ? $default : null;
     }
 
     private static function defaultResource(): ?string
     {
-        $server = class_exists(McpAdapter::class)
-            ? McpAdapter::instance()->get_server('mcp-adapter-default-server')
-            : null;
+        if (! class_exists(McpAdapter::class)) {
+            return null;
+        }
+
+        self::bootAdapter();
+
+        $server = McpAdapter::instance()->get_server('mcp-adapter-default-server');
 
         return $server
             ? untrailingslashit(rest_url($server->get_server_route_namespace().'/'.$server->get_server_route()))
             : null;
+    }
+
+    /**
+     * Ensure the adapter has registered its servers.
+     *
+     * Outside REST and WP-CLI the adapter defers server registration to
+     * `rest_api_init`, which never fires for the OAuth endpoints — those are
+     * ordinary front-end requests. `init()` guards against repeats.
+     */
+    private static function bootAdapter(): void
+    {
+        if (! class_exists(McpAdapter::class)) {
+            return;
+        }
+
+        $adapter = McpAdapter::instance();
+        if ($adapter->get_servers() === []) {
+            $adapter->init();
+        }
     }
 
     /**
@@ -305,7 +324,7 @@ final class Metadata
         // URL was derived from, which for the bare document is the origin.
         // Clients reaching the MCP endpoint are pointed at the path-suffixed
         // one by its 401 challenge instead.
-        if ($suffix === '') {
+        if (untrailingslashit($suffix) === '') {
             if (self::originResource() === null) {
                 throw Server::error('not_found', 'Unknown protected resource.', 404);
             }
