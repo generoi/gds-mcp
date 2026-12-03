@@ -2,7 +2,9 @@
 
 namespace GeneroWP\MCP\Tests\Integration\Undo;
 
+use GeneroWP\MCP\Integrations\Redirects\Providers\Redirection;
 use GeneroWP\MCP\Tests\AbilityTestCase;
+use GeneroWP\MCP\Undo\UndoGuard;
 
 /**
  * End-to-end undo: drive the REAL abilities (through their REST-base inputs and
@@ -656,6 +658,309 @@ class UndoRoundTripTest extends AbilityTestCase
         $this->assertRoundTrip('gds/feeds-duplicate', ['id' => (int) $feed, 'target_form_ids' => [$this->form(), $this->form()]]);
     }
 
+    public function test_forms_update_complex_confirmations_notifications_and_fields_round_trip(): void
+    {
+        $this->requireGravityForms();
+        $id = \GFAPI::add_form([
+            'title' => 'Complex Form '.uniqid(),
+            'description' => 'Initial description',
+            'button' => ['type' => 'text', 'text' => 'Submit'],
+            'fields' => [
+                ['id' => 1, 'type' => 'name', 'label' => 'Full Name', 'isRequired' => true],
+                ['id' => 2, 'type' => 'email', 'label' => 'Email', 'isRequired' => true],
+                ['id' => 3, 'type' => 'select', 'label' => 'Topic', 'choices' => [
+                    ['text' => 'Sales', 'value' => 'sales'],
+                    ['text' => 'Support', 'value' => 'support'],
+                ]],
+            ],
+            'confirmations' => [
+                'default' => ['id' => 'default', 'name' => 'Default Confirmation', 'type' => 'message', 'message' => 'Thanks!', 'isDefault' => true],
+                'redirect1' => ['id' => 'redirect1', 'name' => 'Redirect', 'type' => 'redirect', 'url' => 'https://example.com/thanks', 'isDefault' => false],
+            ],
+            'notifications' => [
+                'admin' => [
+                    'id' => 'admin',
+                    'name' => 'Admin Notification',
+                    'to' => 'admin@example.com',
+                    'subject' => 'New lead',
+                    'message' => '{all_fields}',
+                    'isActive' => true,
+                ],
+            ],
+        ]);
+        $this->assertIsInt($id);
+
+        $this->assertRoundTrip('gds/forms-update', [
+            'id' => $id,
+            'title' => 'Updated Complex Form '.uniqid(),
+            'description' => 'Updated description',
+            'button' => ['type' => 'text', 'text' => 'Send Now'],
+            'fields' => [
+                ['id' => 1, 'type' => 'name', 'label' => 'Your Name', 'isRequired' => true],
+                ['id' => 2, 'type' => 'email', 'label' => 'Work Email', 'isRequired' => true],
+                ['id' => 3, 'type' => 'select', 'label' => 'Department', 'choices' => [
+                    ['text' => 'Sales', 'value' => 'sales'],
+                    ['text' => 'Billing', 'value' => 'billing'],
+                ]],
+                ['id' => 4, 'type' => 'textarea', 'label' => 'Message'],
+            ],
+            'confirmations' => [
+                ['name' => 'Default Confirmation', 'type' => 'message', 'message' => 'Updated thank you!', 'isDefault' => true],
+                ['name' => 'Redirect', 'type' => 'redirect', 'url' => '{embed_url}?sent=1', 'isDefault' => false],
+            ],
+            'notifications' => [
+                [
+                    'name' => 'Admin Notification',
+                    'to' => 'leads@example.com',
+                    'subject' => 'Updated lead',
+                    'message' => 'Lead: {all_fields}',
+                    'isActive' => false,
+                ],
+            ],
+        ]);
+    }
+
+    public function test_forms_update_undo_is_refused_when_form_changed_since(): void
+    {
+        $this->requireGravityForms();
+        $id = $this->form();
+        $result = $this->assertAbilitySuccess('gds/forms-update', [
+            'id' => $id,
+            'title' => 'MCP Rename '.uniqid(),
+        ]);
+
+        // Someone edits the form in wp-admin after MCP touched it.
+        $current = \GFAPI::get_form($id);
+        $current['title'] = 'Admin Manual Edit';
+        \GFAPI::update_form($current);
+
+        $this->assertUndoRefused($result);
+        $this->assertSame('Admin Manual Edit', \GFAPI::get_form($id)['title']);
+    }
+
+    public function test_webhook_feed_update_and_delete_round_trip_preserves_secrets(): void
+    {
+        $this->requireGravityForms();
+        $form = $this->form();
+        $created = $this->assertAbilitySuccess('gds/feeds-create', [
+            'form_id' => $form,
+            'addon_slug' => 'gravityformswebhooks',
+            'feed_order' => 2,
+            'meta' => [
+                'feedName' => 'CRM Webhook',
+                'requestURL' => 'https://93.184.216.34/hook?token=secret-url-token&keep=1',
+                'requestMethod' => 'POST',
+                'requestHeaders' => [
+                    ['key' => 'Authorization', 'custom_key' => '', 'value' => 'Bearer secret-auth-header'],
+                    ['key' => 'gf_custom', 'custom_key' => 'X-API-Key', 'value' => 'secret-custom-key'],
+                    ['key' => 'Content-Type', 'custom_key' => '', 'value' => 'application/json'],
+                ],
+            ],
+        ]);
+        $feedId = (int) $created['id'];
+
+        // Update feed (replacing secrets, disabling, changing order), then undo.
+        $this->assertRoundTrip('gds/feeds-update', [
+            'id' => $feedId,
+            'is_active' => false,
+            'feed_order' => 5,
+            'meta' => [
+                'feedName' => 'Changed Webhook',
+                'requestURL' => 'https://93.184.216.34/other?token=new-token',
+                'requestHeaders' => [
+                    ['key' => 'Authorization', 'custom_key' => '', 'value' => 'Bearer rotated-token'],
+                ],
+            ],
+        ]);
+        $afterUpdateUndo = \GFAPI::get_feed($feedId);
+        $this->assertSame('https://93.184.216.34/hook?token=secret-url-token&keep=1', $afterUpdateUndo['meta']['requestURL']);
+        $this->assertSame('Bearer secret-auth-header', $afterUpdateUndo['meta']['requestHeaders'][0]['value']);
+        $this->assertSame('secret-custom-key', $afterUpdateUndo['meta']['requestHeaders'][1]['value']);
+
+        // Delete feed, then undo and verify original ID and secrets return intact.
+        $this->assertRoundTrip('gds/feeds-delete', ['id' => $feedId]);
+        $afterDeleteUndo = \GFAPI::get_feed($feedId);
+        $this->assertIsArray($afterDeleteUndo);
+        $this->assertSame(2, (int) $afterDeleteUndo['feed_order']);
+        $this->assertSame('https://93.184.216.34/hook?token=secret-url-token&keep=1', $afterDeleteUndo['meta']['requestURL']);
+        $this->assertSame('Bearer secret-auth-header', $afterDeleteUndo['meta']['requestHeaders'][0]['value']);
+    }
+
+    public function test_feeds_update_undo_is_refused_when_feed_changed_since(): void
+    {
+        $this->requireGravityForms();
+        $form = $this->form();
+        $feedId = (int) \GFAPI::add_feed($form, ['feedName' => 'Original'], 'gravityformswebhooks');
+        $result = $this->assertAbilitySuccess('gds/feeds-update', [
+            'id' => $feedId,
+            'meta' => ['feedName' => 'MCP Update'],
+        ]);
+
+        // Someone edits the feed directly after MCP updated it.
+        \GFAPI::update_feed($feedId, ['feedName' => 'Admin Edit']);
+
+        $this->assertUndoRefused($result);
+        $this->assertSame('Admin Edit', \GFAPI::get_feed($feedId)['meta']['feedName']);
+    }
+
+    public function test_forms_multi_step_workflow_lifo_undo(): void
+    {
+        $this->requireGravityForms();
+        $before = WorldState::capture();
+
+        // Step 1: Create form.
+        $step1 = $this->assertAbilitySuccess('gds/forms-create', [
+            'title' => 'Lead Capture '.uniqid(),
+            'fields' => [
+                ['id' => 1, 'type' => 'email', 'label' => 'Email', 'isRequired' => true],
+                ['id' => 2, 'type' => 'text', 'label' => 'Company'],
+            ],
+        ]);
+        $formId = (int) $step1['id'];
+
+        // Step 2: Attach webhook feed with secrets.
+        $step2 = $this->assertAbilitySuccess('gds/feeds-create', [
+            'form_id' => $formId,
+            'addon_slug' => 'gravityformswebhooks',
+            'meta' => [
+                'feedName' => 'CRM Push',
+                'requestURL' => 'https://93.184.216.34/leads?token=wf-secret',
+                'requestHeaders' => [
+                    ['key' => 'Authorization', 'custom_key' => '', 'value' => 'Bearer wf-bearer'],
+                ],
+            ],
+        ]);
+        $feedId = (int) $step2['id'];
+
+        // Step 3: Update form (add field, confirmation, notification).
+        $step3 = $this->assertAbilitySuccess('gds/forms-update', [
+            'id' => $formId,
+            'fields' => [
+                ['id' => 1, 'type' => 'email', 'label' => 'Work Email', 'isRequired' => true],
+                ['id' => 2, 'type' => 'text', 'label' => 'Company'],
+                ['id' => 3, 'type' => 'textarea', 'label' => 'Notes'],
+            ],
+            'confirmations' => [
+                ['name' => 'Default', 'type' => 'message', 'message' => 'We got it!', 'isDefault' => true],
+            ],
+        ]);
+
+        // Step 4: Update webhook feed sending masked values back unchanged.
+        $step4 = $this->assertAbilitySuccess('gds/feeds-update', [
+            'id' => $feedId,
+            'meta' => ['feedName' => 'CRM Push v2'] + $step2['meta'],
+        ]);
+
+        // Out-of-order undos must be refused while later edits stand.
+        $this->assertUndoRefused($step1, 'Deleting the form must be refused while Step 3 edits remain.');
+        $this->assertUndoRefused($step2, 'Deleting the feed must be refused while Step 4 edits remain.');
+
+        // Undo in LIFO order: 4 -> 3 -> 2 -> 1.
+        foreach ([$step4, $step3, $step2, $step1] as $i => $step) {
+            $restored = $this->restore($step);
+            $this->assertNotWPError($restored, "LIFO undo step {$i} failed: ".($restored instanceof \WP_Error ? $restored->get_error_message() : ''));
+            $this->assertEmpty($restored['caveats'] ?? null);
+        }
+
+        $this->assertSame([], WorldState::diff($before, WorldState::capture()), 'LIFO undo of multi-step form+feed workflow must restore exact DB state.');
+    }
+
+    // ── ACF Pro ─────────────────────────────────────────────────────
+
+    public function test_content_update_acf_pro_repeater_and_flexible_content_round_trip(): void
+    {
+        if (! function_exists('acf_add_local_field_group') || ! defined('ACF_PRO')) {
+            $this->markTestSkipped('ACF Pro is not active.');
+        }
+
+        acf_add_local_field_group([
+            'key' => 'group_undo_acf_pro',
+            'title' => 'Undo ACF Pro Complex',
+            'fields' => [
+                [
+                    'key' => 'field_undo_items',
+                    'label' => 'Items',
+                    'name' => 'undo_items',
+                    'type' => 'repeater',
+                    'sub_fields' => [
+                        ['key' => 'field_undo_item_title', 'label' => 'Title', 'name' => 'title', 'type' => 'text'],
+                        ['key' => 'field_undo_item_body', 'label' => 'Body', 'name' => 'body', 'type' => 'wysiwyg'],
+                    ],
+                ],
+                [
+                    'key' => 'field_undo_sections',
+                    'label' => 'Sections',
+                    'name' => 'undo_sections',
+                    'type' => 'flexible_content',
+                    'layouts' => [
+                        'layout_hero' => [
+                            'key' => 'layout_undo_hero',
+                            'name' => 'hero',
+                            'label' => 'Hero',
+                            'sub_fields' => [
+                                ['key' => 'field_undo_hero_headline', 'label' => 'Headline', 'name' => 'headline', 'type' => 'text'],
+                            ],
+                        ],
+                        'layout_cta' => [
+                            'key' => 'layout_undo_cta',
+                            'name' => 'cta',
+                            'label' => 'CTA',
+                            'sub_fields' => [
+                                ['key' => 'field_undo_cta_label', 'label' => 'Label', 'name' => 'label', 'type' => 'text'],
+                            ],
+                        ],
+                    ],
+                ],
+                [
+                    'key' => 'field_undo_summary',
+                    'label' => 'Summary',
+                    'name' => 'undo_summary',
+                    'type' => 'group',
+                    'sub_fields' => [
+                        ['key' => 'field_undo_kicker', 'label' => 'Kicker', 'name' => 'kicker', 'type' => 'text'],
+                    ],
+                ],
+            ],
+            'location' => [[['param' => 'post_type', 'operator' => '==', 'value' => 'post']]],
+            'active' => true,
+        ]);
+
+        $postId = self::factory()->post->create(['post_title' => 'ACF Pro Undo Post', 'post_status' => 'publish']);
+        update_field('field_undo_items', [
+            ['field_undo_item_title' => 'Row One', 'field_undo_item_body' => '<p>First row</p>'],
+        ], $postId);
+        update_field('field_undo_sections', [
+            ['acf_fc_layout' => 'hero', 'field_undo_hero_headline' => 'Initial Hero'],
+        ], $postId);
+        update_field('field_undo_summary', ['field_undo_kicker' => 'Original kicker'], $postId);
+
+        // Grow repeater rows, swap flexible content layouts, and mutate group — then undo.
+        $this->assertRoundTrip('gds/content-update', [
+            'type' => 'posts',
+            'id' => $postId,
+            'fields' => [
+                'undo_items' => [
+                    ['title' => 'Updated Row 1', 'body' => '<p>Changed</p>'],
+                    ['title' => 'Added Row 2', 'body' => '<p>Extra row to clean up on undo</p>'],
+                ],
+                'undo_sections' => [
+                    ['acf_fc_layout' => 'cta', 'label' => 'Buy Now'],
+                    ['acf_fc_layout' => 'hero', 'headline' => 'Second Hero'],
+                ],
+                'undo_summary' => ['kicker' => 'Changed kicker'],
+            ],
+        ]);
+
+        $items = get_field('undo_items', $postId);
+        $this->assertCount(1, $items);
+        $this->assertSame('Row One', $items[0]['title']);
+        $sections = get_field('undo_sections', $postId);
+        $this->assertCount(1, $sections);
+        $this->assertSame('hero', $sections[0]['acf_fc_layout']);
+        $this->assertSame('Initial Hero', $sections[0]['headline']);
+        $this->assertSame(['kicker' => 'Original kicker'], get_field('undo_summary', $postId));
+    }
+
     // ── Polylang ────────────────────────────────────────────────────
 
     private function requirePolylang(): void
@@ -735,6 +1040,37 @@ class UndoRoundTripTest extends AbilityTestCase
         $this->assertRoundTrip('gds/translations-link', ['translations' => ['en' => $site['post'], 'fi' => $fi]]);
     }
 
+    public function test_translations_relink_multi_language_group_round_trip(): void
+    {
+        $this->requirePolylang();
+        $model = PLL()->model;
+        if (! $model->get_language('sv')) {
+            $model->add_language(['name' => 'Swedish', 'slug' => 'sv', 'locale' => 'sv_SE', 'term_group' => 2]);
+            $model->clean_languages_cache();
+        }
+
+        $en = self::factory()->post->create(['post_title' => 'English', 'post_status' => 'publish']);
+        $fi = self::factory()->post->create(['post_title' => 'Finnish Original', 'post_status' => 'publish']);
+        $sv = self::factory()->post->create(['post_title' => 'Swedish Original', 'post_status' => 'publish']);
+        $fiReplacement = self::factory()->post->create(['post_title' => 'Finnish Replacement', 'post_status' => 'publish']);
+        pll_set_post_language($en, 'en');
+        pll_set_post_language($fi, 'fi');
+        pll_set_post_language($sv, 'sv');
+        pll_set_post_language($fiReplacement, 'fi');
+        pll_save_post_translations(['en' => $en, 'fi' => $fi, 'sv' => $sv]);
+
+        $this->assertRoundTrip('gds/translations-link', [
+            'translations' => ['en' => $en, 'fi' => $fiReplacement],
+            'confirm_destructive' => true,
+        ]);
+
+        $restoredGroup = pll_get_post_translations($en);
+        $this->assertSame($en, $restoredGroup['en'] ?? null);
+        $this->assertSame($fi, $restoredGroup['fi'] ?? null);
+        $this->assertSame($sv, $restoredGroup['sv'] ?? null);
+        $this->assertSame(['fi' => $fiReplacement], pll_get_post_translations($fiReplacement));
+    }
+
     public function test_strings_update_round_trip(): void
     {
         $this->requireReadMoreString();
@@ -790,6 +1126,107 @@ class UndoRoundTripTest extends AbilityTestCase
 
         // A Safe Redirect Manager rule is a post; the undo trashes it.
         $this->assertRoundTrip('gds/redirects-manage', ['action' => 'create', 'from' => '/old-'.uniqid(), 'to' => '/new'], fn ($result) => array_filter([(int) ($result['_undo']['data']['post_id'] ?? 0)]));
+    }
+
+    public function test_redirection_plugin_redirect_round_trip(): void
+    {
+        if (! Redirection::isAvailable()) {
+            $this->markTestSkipped('Redirection plugin is not active.');
+        }
+
+        $before = WorldState::capture();
+        $created = Redirection::create('/redirection-undo-'.uniqid(), '/target', ['status_code' => 301]);
+        $this->assertIsArray($created);
+        $undoData = UndoGuard::seal('restore-redirect', (array) $created['_undo_data']);
+        $this->assertNotSame([], WorldState::diff($before, WorldState::capture()));
+
+        $restored = apply_filters('gds-mcp/restore_snapshot', null, [
+            'kind' => 'restore-redirect',
+            'data' => $undoData,
+            'blog_id' => get_current_blog_id(),
+        ]);
+        $this->assertNotWPError($restored);
+        $this->assertSame([], WorldState::diff($before, WorldState::capture()));
+    }
+
+    public function test_complex_editorial_workflow_lifo_undo(): void
+    {
+        $this->requirePolylang();
+        if (! defined('WPSEO_VERSION') || ! wp_get_ability('gds/redirects-manage')) {
+            $this->markTestSkipped('Yoast SEO and a redirect plugin are required.');
+        }
+
+        $site = $this->site();
+        pll_set_post_language($site['post'], 'en');
+        update_post_meta($site['post'], '_yoast_wpseo_title', 'Source SEO Title');
+
+        $before = WorldState::capture();
+
+        // Step 1: Duplicate the English post.
+        $step1 = $this->assertAbilitySuccess('gds/posts-duplicate', ['id' => $site['post']]);
+        $dupId = (int) $step1['id'];
+
+        // Step 2: Patch a heading block on the duplicate.
+        $step2 = $this->assertAbilitySuccess('gds/blocks-patch', [
+            'id' => $dupId,
+            'block_name' => 'core/heading',
+            'attrs' => ['level' => 3],
+        ]);
+
+        // Step 3: Update Yoast SEO metadata on the duplicate.
+        $step3 = $this->assertAbilitySuccess('gds/seo-update', [
+            'object_type' => 'post',
+            'id' => $dupId,
+            'fields' => [
+                'title' => 'Campaign SEO Title',
+                'description' => 'Campaign meta description',
+            ],
+        ]);
+
+        // Step 4: Create a Finnish translation with its own Yoast SEO fields.
+        $step4 = $this->assertAbilitySuccess('gds/translations-create', [
+            'source_id' => $dupId,
+            'lang' => 'fi',
+            'title' => 'Kampanja FI',
+            'seo' => [
+                'title' => 'Kampanja SEO',
+                'description' => 'Suomenkielinen kuvaus',
+            ],
+        ]);
+        $fiId = (int) $step4['id'];
+
+        // Step 5: Create a 301 redirect pointing at the new post.
+        $step5 = $this->assertAbilitySuccess('gds/redirects-manage', [
+            'action' => 'create',
+            'from' => '/campaign-promo-'.uniqid(),
+            'to' => '/campaign-target',
+            'status_code' => 301,
+        ]);
+
+        // Out-of-order undo of Step 1 must be refused because Steps 2 & 3 modified the duplicate.
+        $this->assertUndoRefused($step1, 'Undoing posts-duplicate must be refused while later block/SEO edits exist.');
+
+        // Undo in LIFO order: 5 -> 4 -> 3 -> 2 -> 1.
+        foreach ([$step5, $step4, $step3, $step2, $step1] as $i => $step) {
+            $restored = $this->restore($step);
+            $this->assertNotWPError($restored, "Editorial LIFO undo step {$i} failed: ".($restored instanceof \WP_Error ? $restored->get_error_message() : ''));
+            $this->assertEmpty($restored['caveats'] ?? null);
+        }
+
+        $trashed = array_values(array_filter([
+            $dupId,
+            $fiId,
+            (int) ($step5['_undo']['data']['post_id'] ?? 0),
+        ]));
+        foreach ($trashed as $id) {
+            $this->assertSame('trash', get_post_status($id));
+        }
+
+        $this->assertSame(
+            [],
+            WorldState::diff(WorldState::without($before, $trashed), WorldState::without(WorldState::capture(), $trashed)),
+            'LIFO undo of multi-plugin editorial workflow must restore exact DB state.',
+        );
     }
 
     // ── Review follow-ups ───────────────────────────────────────────
