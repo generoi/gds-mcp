@@ -198,10 +198,11 @@ class McpProtocolTest extends AbilityTestCase
     {
         $list = $this->rpc('resources/list');
         $uris = array_column($list['resources'] ?? [], 'uri');
-        $this->assertContains('site://map', $uris);
+        $this->assertContains('site://pages', $uris);
         $this->assertContains('blocks://catalog', $uris);
+        $this->assertContains('theme://json', $uris);
 
-        $read = $this->rpc('resources/read', ['uri' => 'site://map']);
+        $read = $this->rpc('resources/read', ['uri' => 'site://pages']);
         $this->assertNotEmpty($read['contents'] ?? []);
         $decoded = json_decode((string) ($read['contents'][0]['text'] ?? ''), true);
         $this->assertIsArray($decoded);
