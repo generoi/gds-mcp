@@ -82,17 +82,10 @@ trait PostCopying
                 && function_exists('pll_is_translated_taxonomy')
                 && pll_is_translated_taxonomy($taxonomy)
                 && function_exists('pll_get_term')) {
-                $translatedIds = [];
-                foreach ($termIds as $termId) {
-                    $translated = (int) pll_get_term($termId, $targetLang);
-                    if ($translated > 0) {
-                        $translatedIds[] = $translated;
-                    }
-                }
-                $termIds = array_values(array_unique($translatedIds));
-                if ($termIds === []) {
-                    continue;
-                }
+                $termIds = array_values(array_unique(array_map(
+                    static fn (int $termId): int => (int) (pll_get_term($termId, $targetLang) ?: $termId),
+                    $termIds
+                )));
             }
 
             wp_set_object_terms($targetId, $termIds, $taxonomy);

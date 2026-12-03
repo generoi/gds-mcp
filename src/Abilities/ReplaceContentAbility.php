@@ -162,11 +162,11 @@ final class ReplaceContentAbility
         if (! $post) {
             return new WP_Error('post_not_found', 'Post not found.');
         }
-        if (! ContentPostTypes::allows($post->post_type)) {
-            return new WP_Error('invalid_post_type', sprintf('Post type "%s" cannot be edited with content-replace.', $post->post_type));
-        }
         if (! current_user_can('edit_post', $postId)) {
             return new WP_Error('forbidden', 'You do not have permission to edit this post.', ['status' => 403]);
+        }
+        if (! ContentPostTypes::allows($post->post_type)) {
+            return new WP_Error('invalid_post_type', sprintf('Post type "%s" cannot be edited with content-replace.', $post->post_type));
         }
 
         $plan = self::planPost($post, $o);
@@ -273,14 +273,14 @@ final class ReplaceContentAbility
 
                 continue;
             }
-            if (! ContentPostTypes::allows($post->post_type)) {
-                $perPost[] = ['id' => $postId, 'error' => sprintf('Post type "%s" cannot be edited with content-replace.', $post->post_type)];
+            if (! current_user_can('edit_post', $postId)) {
+                // No title or post_type: the caller may not even read this post.
+                $perPost[] = ['id' => $postId, 'error' => 'forbidden'];
 
                 continue;
             }
-            if (! current_user_can('edit_post', $postId)) {
-                // No title: the caller may not even read this post.
-                $perPost[] = ['id' => $postId, 'error' => 'forbidden'];
+            if (! ContentPostTypes::allows($post->post_type)) {
+                $perPost[] = ['id' => $postId, 'error' => sprintf('Post type "%s" cannot be edited with content-replace.', $post->post_type)];
 
                 continue;
             }

@@ -1612,7 +1612,7 @@ final class RestoreSnapshot
         foreach ($snapshot->before as $row) {
             if ($row->id && $row->lang !== '') {
                 pll_set_post_language($row->id, $row->lang);
-            } elseif ($row->id && $row->lang === '' && function_exists('pll_get_post_language') && pll_get_post_language($row->id)) {
+            } elseif ($row->id && function_exists('pll_get_post_language') && pll_get_post_language($row->id)) {
                 wp_set_object_terms($row->id, [], 'language', false);
             }
             if (count($row->group) > 1) {

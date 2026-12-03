@@ -175,13 +175,13 @@ final class SeoAbility
             if (! $term instanceof WP_Term) {
                 return new WP_Error('not_found', "Term {$id} not found.", ['status' => 404]);
             }
+            if (! current_user_can('edit_term', $term->term_id)) {
+                return new WP_Error('forbidden', 'You do not have permission to edit this term.', ['status' => 403]);
+            }
             $taxObj = get_taxonomy($term->taxonomy);
             if (! $taxObj || (! $taxObj->public && ! $taxObj->show_ui)
                 || in_array($term->taxonomy, ['nav_menu', 'language', 'term_language', 'post_translations', 'term_translations'], true)) {
                 return new WP_Error('invalid_taxonomy', sprintf('Taxonomy "%s" does not support SEO fields.', $term->taxonomy));
-            }
-            if (! current_user_can('edit_term', $term->term_id)) {
-                return new WP_Error('forbidden', 'You do not have permission to edit this term.', ['status' => 403]);
             }
 
             return $term;
@@ -191,12 +191,12 @@ final class SeoAbility
         if (! $post instanceof WP_Post) {
             return new WP_Error('not_found', "Post {$id} not found.", ['status' => 404]);
         }
-        if (! ContentPostTypes::allows($post->post_type)) {
-            return new WP_Error('invalid_post_type', sprintf('Post type "%s" does not support SEO fields.', $post->post_type));
-        }
         // Yoast hides its post meta from REST for users who can't edit the post.
         if (! current_user_can('edit_post', $post->ID)) {
             return new WP_Error('forbidden', 'You do not have permission to edit this post.', ['status' => 403]);
+        }
+        if (! ContentPostTypes::allows($post->post_type)) {
+            return new WP_Error('invalid_post_type', sprintf('Post type "%s" does not support SEO fields.', $post->post_type));
         }
 
         return $post;

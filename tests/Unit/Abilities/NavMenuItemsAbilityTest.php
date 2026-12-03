@@ -961,6 +961,7 @@ class NavMenuItemsAbilityTest extends TestCase
         $moved = $this->ability->executeMove([
             'id' => $parent['id'],
             'menu_id' => $otherMenuId,
+            'position' => 'last',
         ]);
 
         $this->assertWPError($moved);

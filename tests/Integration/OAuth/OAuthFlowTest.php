@@ -1263,6 +1263,10 @@ class OAuthFlowTest extends TestCase
 
     public function test_bearer_token_is_rejected_over_plaintext_http_on_non_local_site(): void
     {
+        if (in_array(wp_get_environment_type(), ['local', 'development'], true)) {
+            $this->markTestSkipped('WP_ENVIRONMENT_TYPE is local/development, where OAuth exempts TLS.');
+        }
+
         $token = $this->tokenFor('https://example.org/wp-json/mcp/test-server');
         $this->moveSiteTo('https://example.org');
         unset($_SERVER['HTTPS']);

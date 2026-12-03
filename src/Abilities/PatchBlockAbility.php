@@ -155,12 +155,12 @@ final class PatchBlockAbility
             return new WP_Error('post_not_found', 'Post not found.');
         }
 
-        if (! ContentPostTypes::allows($post->post_type)) {
-            return new WP_Error('invalid_post_type', sprintf('Post type "%s" cannot be patched.', $post->post_type));
-        }
-
         if (! current_user_can('edit_post', $postId)) {
             return new WP_Error('forbidden', 'You do not have permission to edit this post.', ['status' => 403]);
+        }
+
+        if (! ContentPostTypes::allows($post->post_type)) {
+            return new WP_Error('invalid_post_type', sprintf('Post type "%s" cannot be patched.', $post->post_type));
         }
 
         $operations = self::normalizeOperations($input);
