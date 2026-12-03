@@ -117,11 +117,16 @@ class RestoreSnapshotTest extends TestCase
         $id = self::factory()->post->create();
         $before = Snapshot::postFields($id)->toArray();
         $before['meta']['crafted_obj'] = ['O:17:"DateTimeImmutable":0:{}'];
+        $before['meta']['crafted_nested'] = ['a:1:{s:1:"x";O:17:"DateTimeImmutable":0:{}}'];
 
         $this->assertNotWPError($this->restore('restore-post', $before));
 
         $stored = get_post_meta($id, 'crafted_obj', true);
-        $this->assertInstanceOf(\__PHP_Incomplete_Class::class, $stored);
+        $this->assertSame('O:17:"DateTimeImmutable":0:{}', $stored);
+        $this->assertNotInstanceOf(\DateTimeImmutable::class, $stored);
+
+        $nested = get_post_meta($id, 'crafted_nested', true);
+        $this->assertSame('a:1:{s:1:"x";O:17:"DateTimeImmutable":0:{}}', $nested);
     }
 
     public function test_restore_post_reports_terms_it_could_not_restore(): void

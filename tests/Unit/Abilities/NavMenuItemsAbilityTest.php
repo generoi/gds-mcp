@@ -928,7 +928,7 @@ class NavMenuItemsAbilityTest extends TestCase
         $item = $this->ability->executeCreate([
             'menu_id' => $this->menuId,
             'title' => 'Admin Menu Item',
-            'linked' => ['kind' => 'custom', 'url' => 'https://example.com'],
+            'linked' => ['kind' => 'url', 'url' => 'https://example.com'],
         ]);
         $this->assertIsArray($item);
 

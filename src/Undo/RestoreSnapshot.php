@@ -75,7 +75,9 @@ final class RestoreSnapshot
     /**
      * Unserialize a captured meta string without allowing arbitrary PHP class
      * instantiation (prevents object-injection gadget chains if a snapshot is
-     * tampered with).
+     * tampered with). If any disallowed class became __PHP_Incomplete_Class,
+     * return the raw string instead so WordPress's add_post_meta()/map_deep()
+     * never crashes trying to traverse an incomplete object on PHP 8+.
      */
     private static function safeUnserialize(string $value): mixed
     {
@@ -84,7 +86,32 @@ final class RestoreSnapshot
         }
 
         // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- allowed_classes is explicitly restricted.
-        return @unserialize(trim($value), ['allowed_classes' => [\stdClass::class]]);
+        $decoded = @unserialize(trim($value), ['allowed_classes' => [\stdClass::class]]);
+
+        return self::containsIncompleteClass($decoded) ? $value : $decoded;
+    }
+
+    private static function containsIncompleteClass(mixed $value): bool
+    {
+        if ($value instanceof \__PHP_Incomplete_Class) {
+            return true;
+        }
+        if (is_array($value)) {
+            foreach ($value as $item) {
+                if (self::containsIncompleteClass($item)) {
+                    return true;
+                }
+            }
+        }
+        if ($value instanceof \stdClass) {
+            foreach ((array) $value as $item) {
+                if (self::containsIncompleteClass($item)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**

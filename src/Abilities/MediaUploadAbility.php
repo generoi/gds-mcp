@@ -219,24 +219,22 @@ final class MediaUploadAbility
     private static function downloadToTempFile(string $url, int $maxBytes, ?array $allowlist): string|WP_Error
     {
         $tmpFile = wp_tempnam($url);
-        $checkHop = static function ($hopUrl) use ($allowlist): void {
-            $hopHost = (string) wp_parse_url((string) $hopUrl, PHP_URL_HOST);
-            if (is_array($allowlist) && ! WebFetchAbility::hostMatchesAllowlist($hopHost, $allowlist)) {
+        $beforeHop = $allowlist === null ? null : static function (string $hopUrl) use ($allowlist): void {
+            $hopHost = (string) wp_parse_url($hopUrl, PHP_URL_HOST);
+            if (! WebFetchAbility::hostMatchesAllowlist($hopHost, $allowlist)) {
                 throw new RequestsException(sprintf('Host "%s" is not in the media-upload allowlist.', $hopHost), 'gds_mcp_host_not_allowed');
             }
         };
 
-        add_action('requests-requests.before_request', $checkHop);
-        try {
-            $response = PublicUrlGuard::guard(fn () => wp_safe_remote_get($url, [
+        $response = PublicUrlGuard::guard(
+            fn () => wp_safe_remote_get($url, [
                 'timeout' => 30,
                 'stream' => true,
                 'filename' => $tmpFile,
                 'limit_response_size' => $maxBytes + 1,
-            ]));
-        } finally {
-            remove_action('requests-requests.before_request', $checkHop);
-        }
+            ]),
+            $beforeHop
+        );
 
         if (is_wp_error($response)) {
             @unlink($tmpFile);

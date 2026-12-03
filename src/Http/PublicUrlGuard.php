@@ -77,21 +77,27 @@ final class PublicUrlGuard
 
     /**
      * Run an HTTP call with every request it makes restricted to public
-     * https URLs. A refused hop comes back from the WP HTTP API as a WP_Error.
+     * https URLs (and, when provided, an optional per-hop check such as a host
+     * allowlist). A refused hop comes back from the WP HTTP API as a WP_Error.
      *
      * @template T
      *
      * @param  callable(): T  $request
+     * @param  (callable(string): void)|null  $beforeHop  Optional check run on each hop URL before DNS/IP validation; throw RequestsException to abort.
      * @return T
      */
-    public static function guard(callable $request): mixed
+    public static function guard(callable $request, ?callable $beforeHop = null): mixed
     {
         // The address the hop about to be sent was checked against. Requests
         // fires before_request, then hands the hop to cURL, one hop at a time.
         $pin = null;
 
-        $check = static function ($url) use (&$pin): void {
-            $pin = self::check((string) $url);
+        $check = static function ($url) use (&$pin, $beforeHop): void {
+            $hopUrl = (string) $url;
+            if ($beforeHop !== null) {
+                $beforeHop($hopUrl);
+            }
+            $pin = self::check($hopUrl);
             if ($pin === false) {
                 throw new RequestsException(self::REFUSED, 'gds_mcp_url_not_public');
             }

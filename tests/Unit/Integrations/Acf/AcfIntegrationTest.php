@@ -153,7 +153,17 @@ class AcfIntegrationTest extends WP_UnitTestCase
             'fields' => ['report_test_field' => 'saved', 'not_a_field' => 'x'],
         ]);
 
-        $this->assertSame('saved', get_field('report_test_field', $postId));
+        $fieldObj = acf_get_field('report_test_field');
+        $group = is_array($fieldObj) ? acf_get_field_group($fieldObj['parent'] ?? '') : null;
+        $diag = wp_json_encode([
+            'fields_errors' => $result['fields_errors'] ?? null,
+            'parent' => is_array($fieldObj) ? ($fieldObj['parent'] ?? null) : gettype($fieldObj),
+            'group_active' => is_array($group) ? ($group['active'] ?? null) : $group,
+            'visible' => is_array($group) ? acf_get_field_group_visibility($group, ['post_id' => $postId, 'post_type' => get_post_type($postId)]) : null,
+            'loc_type' => function_exists('acf_get_location_type') ? (bool) acf_get_location_type('post_type') : 'no_fn',
+            'can_edit_meta' => current_user_can('edit_post_meta', $postId, 'report_test_field'),
+        ]);
+        $this->assertSame('saved', get_field('report_test_field', $postId), 'ACF diag: '.$diag);
         $this->assertSame(['not_a_field'], array_keys($result['fields_errors']));
         $this->assertSame('', get_post_meta($postId, 'not_a_field', true));
     }
