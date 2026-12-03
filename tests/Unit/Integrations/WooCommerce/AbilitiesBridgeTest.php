@@ -39,4 +39,37 @@ class AbilitiesBridgeTest extends WP_UnitTestCase
         $this->assertFalse(AbilitiesBridge::grantInProcessPermission(false, 'POST', null), 'A read-only key stays read-only.');
         $this->assertTrue(AbilitiesBridge::grantInProcessPermission(true, 'GET', null));
     }
+
+    public function test_delegates_to_controller_permission_callback_and_fails_closed_on_wc_mcp_uri(): void
+    {
+        $denyingController = new class
+        {
+            public function get_items_permissions_check(\WP_REST_Request $request): \WP_Error
+            {
+                return new \WP_Error('woocommerce_rest_cannot_view', 'Denied', ['status' => 403]);
+            }
+        };
+        $allowingController = new class
+        {
+            public function get_items_permissions_check(\WP_REST_Request $request): bool
+            {
+                return true;
+            }
+        };
+
+        $this->assertFalse(AbilitiesBridge::grantInProcessPermission(false, 'GET', $denyingController));
+        $this->assertTrue(AbilitiesBridge::grantInProcessPermission(false, 'GET', $allowingController));
+
+        $prevUri = $_SERVER['REQUEST_URI'] ?? null;
+        $_SERVER['REQUEST_URI'] = '/wp-json/woocommerce/mcp';
+        try {
+            $this->assertFalse(AbilitiesBridge::grantInProcessPermission(false, 'GET', $allowingController));
+        } finally {
+            if ($prevUri === null) {
+                unset($_SERVER['REQUEST_URI']);
+            } else {
+                $_SERVER['REQUEST_URI'] = $prevUri;
+            }
+        }
+    }
 }

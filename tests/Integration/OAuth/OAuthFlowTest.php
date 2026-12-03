@@ -58,7 +58,7 @@ class OAuthFlowTest extends TestCase
         // shutdown (cron) and warns when it is missing entirely.
         $_SERVER['REQUEST_METHOD'] = 'GET';
         $_SERVER['REQUEST_URI'] = '/';
-        unset($_SERVER['HTTP_AUTHORIZATION']);
+        unset($_SERVER['HTTP_AUTHORIZATION'], $_SERVER['HTTPS']);
         // Not only before each test here: later test classes would otherwise
         // run as an OAuth-authenticated remote client.
         $audience = new \ReflectionProperty(BearerAuth::class, 'audience');
@@ -1253,9 +1253,57 @@ class OAuthFlowTest extends TestCase
      */
     private function moveSiteTo(string $home): void
     {
+        if (str_starts_with($home, 'https://')) {
+            $_SERVER['HTTPS'] = 'on';
+        }
         add_filter('gds-mcp/oauth_resources', fn (): array => [$home.'/wp-json/mcp/test-server']);
         add_filter('home_url', fn (string $url, string $path): string => $home.$path, 20, 2);
         add_filter('rest_url', fn (string $url, string $path): string => $home.'/wp-json'.$path, 20, 2);
+    }
+
+    public function test_bearer_token_is_rejected_over_plaintext_http_on_non_local_site(): void
+    {
+        $token = $this->tokenFor('https://example.org/wp-json/mcp/test-server');
+        $this->moveSiteTo('https://example.org');
+        unset($_SERVER['HTTPS']);
+
+        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer '.$token;
+        $_SERVER['REQUEST_URI'] = '/wp-json/mcp/test-server';
+
+        $this->assertFalse(BearerAuth::authenticate(false));
+    }
+
+    public function test_registration_rejects_oversized_body_and_non_string_redirect_uris(): void
+    {
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+
+        $tooBig = $this->capture(fn () => Clients::handleRegistration(str_repeat('a', 17000)));
+        $this->assertSame(413, $tooBig->status);
+
+        $badType = $this->capture(fn () => Clients::handleRegistration((string) wp_json_encode([
+            'client_name' => ['not-a-string'],
+            'redirect_uris' => [['nested']],
+        ])));
+        $this->assertSame(400, $badType->status);
+        $this->assertSame('invalid_redirect_uri', $badType->data()['error']);
+    }
+
+    public function test_short_pkce_code_verifier_is_rejected(): void
+    {
+        $client = $this->registerClient();
+        $shortVerifier = 'short-verifier';
+        $code = $this->query($this->authorize($client['client_id'], $this->challenge($shortVerifier))->location())['code'];
+
+        $_POST = [
+            'grant_type' => 'authorization_code',
+            'code' => $code,
+            'code_verifier' => $shortVerifier,
+            'client_id' => $client['client_id'],
+            'redirect_uri' => self::REDIRECT_URI,
+        ];
+        $response = $this->post([Token::class, 'handle']);
+        $this->assertSame(400, $response->status);
+        $this->assertSame('invalid_grant', $response->data()['error']);
     }
 
     /**

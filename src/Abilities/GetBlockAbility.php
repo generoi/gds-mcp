@@ -92,8 +92,8 @@ final class GetBlockAbility
         $searchPosts = $input['search_posts'] ?? false;
         $searchPostType = $input['search_post_type'] ?? null;
         $style = $input['style'] ?? null;
-        $maxExamples = min((int) ($input['max_examples'] ?? 10), 100);
-        $maxPostExamples = min((int) ($input['max_post_examples'] ?? 10), 100);
+        $maxExamples = max(1, min((int) ($input['max_examples'] ?? 10), 100));
+        $maxPostExamples = max(1, min((int) ($input['max_post_examples'] ?? 10), 100));
 
         if (! $name) {
             return new WP_Error('missing_name', 'Block name is required. Use the blocks://catalog resource to browse all blocks.');

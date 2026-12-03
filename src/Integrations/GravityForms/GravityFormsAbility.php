@@ -342,10 +342,11 @@ final class GravityFormsAbility
             }
         }
         if (isset($input['button']) && is_array($input['button'])) {
-            foreach (['text', 'imageUrl'] as $key) {
-                if (isset($input['button'][$key])) {
-                    $input['button'][$key] = $text($input['button'][$key]);
-                }
+            if (isset($input['button']['text'])) {
+                $input['button']['text'] = $text($input['button']['text']);
+            }
+            if (isset($input['button']['imageUrl']) && is_string($input['button']['imageUrl'])) {
+                $input['button']['imageUrl'] = esc_url_raw($input['button']['imageUrl'], ['http', 'https']);
             }
             if (isset($input['button']['conditionalLogic'])) {
                 $input['button']['conditionalLogic'] = \GFFormsModel::sanitize_conditional_logic($input['button']['conditionalLogic']);
@@ -397,8 +398,11 @@ final class GravityFormsAbility
             if (isset($confirmation['url']) && is_string($confirmation['url'])) {
                 $url = ltrim($confirmation['url'], "\x00..\x20");
                 $scheme = strtolower((string) wp_parse_url($url, PHP_URL_SCHEME));
-                if ($url !== '' && ! in_array($scheme, ['http', 'https'], true) && $url[0] !== '{') {
+                $isPureMergeTag = preg_match('/^\{[^{}]+\}$/', $url) === 1;
+                if ($url !== '' && ! in_array($scheme, ['http', 'https'], true) && ! $isPureMergeTag) {
                     $confirmation['url'] = '';
+                } else {
+                    $confirmation['url'] = $url;
                 }
             }
             $input['confirmations'][$key] = $confirmation;

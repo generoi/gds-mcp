@@ -90,9 +90,14 @@ final class ClearCacheAbility
         $siteActionEnabled = self::isSiteActionEnabled();
 
         if ($type === 'tags') {
-            $tags = $input['tags'] ?? [];
-            if (empty($tags)) {
+            $rawTags = $input['tags'] ?? [];
+            if (! is_array($rawTags) || empty($rawTags)) {
                 return new WP_Error('missing_tags', 'At least one cache tag is required when using type=tags.');
+            }
+
+            $tags = self::validateTags($rawTags, $siteActionEnabled);
+            if (is_wp_error($tags)) {
+                return $tags;
             }
 
             $cacheTags->clear($tags);
@@ -117,11 +122,50 @@ final class ClearCacheAbility
         ];
     }
 
+    /**
+     * Validate cache tags: enforce safe characters, cap count/length, and on
+     * multisite with Site action enabled prevent non-super-admins from purging
+     * another site's tags.
+     *
+     * @param  array<int|string, mixed>  $rawTags
+     * @return list<string>|WP_Error
+     */
+    private static function validateTags(array $rawTags, bool $siteActionEnabled): array|WP_Error
+    {
+        if (count($rawTags) > 100) {
+            return new WP_Error('too_many_tags', 'At most 100 cache tags may be purged in one call.');
+        }
+
+        $requireSitePrefix = is_multisite() && $siteActionEnabled && ! is_super_admin();
+        $siteId = get_current_blog_id();
+        $tags = [];
+
+        foreach ($rawTags as $tag) {
+            if (! is_string($tag) || $tag === '' || strlen($tag) > 200 || ! preg_match('/^[A-Za-z0-9:._-]+$/', $tag)) {
+                return new WP_Error('invalid_cache_tag', 'Cache tags must be non-empty strings containing only letters, digits, ":", ".", "_", or "-".');
+            }
+            if ($requireSitePrefix && $tag !== "site:{$siteId}" && ! str_starts_with($tag, "site:{$siteId}:")) {
+                return new WP_Error(
+                    'cross_site_cache_tag',
+                    sprintf('On multisite, cache tags must be prefixed with "site:%d:" (got "%s").', $siteId, $tag),
+                    ['status' => 403]
+                );
+            }
+            $tags[] = $tag;
+        }
+
+        return $tags;
+    }
+
     private static function isSiteActionEnabled(): bool
     {
+        if (! function_exists('config')) {
+            return false;
+        }
+
         $actions = config('cachetags.action', []);
 
-        return in_array(Site::class, $actions, true);
+        return is_array($actions) && in_array(Site::class, $actions, true);
     }
 
     private static function buildDescription(): string

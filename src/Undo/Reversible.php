@@ -39,8 +39,14 @@ trait Reversible
         }
 
         // Sealed now, after the write, so the undo can tell if anything
-        // changed since.
-        $result['_undo'] = ['kind' => $kind, 'data' => UndoGuard::seal($kind, (array) self::undoPayload($data)), 'label' => $label];
+        // changed since. Stamp blog_id so a multisite snapshot cannot be
+        // replayed against a different site.
+        $result['_undo'] = [
+            'kind' => $kind,
+            'data' => UndoGuard::seal($kind, (array) self::undoPayload($data)),
+            'label' => $label,
+            'blog_id' => get_current_blog_id(),
+        ];
 
         return $result;
     }

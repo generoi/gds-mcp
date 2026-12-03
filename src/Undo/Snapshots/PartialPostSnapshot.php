@@ -52,9 +52,14 @@ final class PartialPostSnapshot
 
         $metaPrev = [];
         foreach (array_unique($metaKeys) as $key) {
-            $values = get_post_meta($id, (string) $key); // [] when absent
+            $key = (string) $key;
+            // Empty string tells get_post_meta() to return ALL meta keys on the post.
+            if ($key === '') {
+                continue;
+            }
+            $values = get_post_meta($id, $key); // [] when absent
             // Serialized as stored, so arrays survive; the restore unserializes.
-            $metaPrev[(string) $key] = $values !== []
+            $metaPrev[$key] = $values !== []
                 ? array_values(array_map(fn ($value) => (string) maybe_serialize($value), $values))
                 : null;
         }

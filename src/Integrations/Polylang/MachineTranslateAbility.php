@@ -161,6 +161,14 @@ final class MachineTranslateAbility
             return new WP_Error('post_not_found', 'Source post not found.');
         }
 
+        if (function_exists('pll_is_translated_post_type') && ! pll_is_translated_post_type($post->post_type)) {
+            return new WP_Error('not_translatable', sprintf('Post type "%s" is not enabled for Polylang translation.', $post->post_type));
+        }
+
+        if (pll_get_post_language($postId) === $language) {
+            return new WP_Error('same_language', sprintf('Post %d is already in "%s".', $postId, $language));
+        }
+
         // Polylang's post-translation save path calls get_default_post_to_edit(),
         // which lives in wp-admin/includes/post.php and is not loaded in the
         // REST/MCP/CLI context this ability runs in.
@@ -172,8 +180,8 @@ final class MachineTranslateAbility
         // target language already exists it will be OVERWRITTEN (revert it via a
         // full post snapshot); otherwise a new post is created (undo by trashing
         // it). DeepL credits consumed by the translation are NOT refundable.
-        $existingId = pll_get_post_translations($postId)[$language] ?? null;
-        $beforeSnapshot = $existingId ? Snapshot::postFields((int) $existingId) : null;
+        $existingId = (int) (pll_get_post_translations($postId)[$language] ?? 0);
+        $beforeSnapshot = ($existingId && get_post($existingId)) ? Snapshot::postFields($existingId) : null;
 
         $container = new \PLL_Export_Container(Data::class);
         $exporter = new \PLL_Export_Data_From_Posts($polylang->model);
@@ -219,7 +227,7 @@ final class MachineTranslateAbility
             'service' => $service->get_name(),
         ];
 
-        if ($existingId) {
+        if ($beforeSnapshot !== null) {
             // An existing translation was overwritten — revert it to the
             // captured prior state.
             return $this->reversible(

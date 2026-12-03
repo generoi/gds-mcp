@@ -609,4 +609,19 @@ class RestoreSnapshotTest extends TestCase
         $this->assertWPError($result);
         $this->assertSame('unknown_undo_kind', $result->get_error_code());
     }
+
+    public function test_snapshot_from_another_blog_id_is_rejected(): void
+    {
+        $id = self::factory()->post->create(['post_title' => 'Before']);
+        $before = Snapshot::postFields($id)->toArray();
+
+        $result = RestoreSnapshot::handle(null, [
+            'kind' => 'restore-post',
+            'data' => $before,
+            'blog_id' => get_current_blog_id() + 999,
+        ]);
+
+        $this->assertWPError($result);
+        $this->assertSame('wrong_site', $result->get_error_code());
+    }
 }

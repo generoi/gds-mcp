@@ -152,12 +152,14 @@ final class ManageRedirectsAbility
     {
         $from = (string) ($input['from'] ?? '');
         $to = (string) ($input['to'] ?? '');
+        $statusCode = (int) ($input['status_code'] ?? 301);
+        $allowsEmptyTarget = $statusCode === 410;
 
-        if ($from === '' || $to === '') {
+        if ($from === '' || ($to === '' && ! $allowsEmptyTarget)) {
             return new WP_Error('missing_fields', 'Both "from" and "to" are required.');
         }
 
-        if (self::hasControlChars($from) || self::hasControlChars($to)) {
+        if (self::hasControlChars($from) || ($to !== '' && self::hasControlChars($to))) {
             return new WP_Error('invalid_redirect', 'Redirect paths and URLs must not contain control characters.');
         }
 
@@ -169,7 +171,7 @@ final class ManageRedirectsAbility
             return new WP_Error('reserved_from', sprintf('Refusing to redirect reserved site path "%s".', $from));
         }
 
-        if (! self::isSafeTarget($to)) {
+        if ($to !== '' && ! self::isSafeTarget($to)) {
             return new WP_Error('invalid_to', '"to" must be a relative path or an http/https URL.');
         }
 

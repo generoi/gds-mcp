@@ -43,7 +43,17 @@ final class MarkupLint
         $warnings = [];
         self::walk($blocks, $unknown, $errors, $warnings);
 
-        $unknown = array_filter(array_unique($unknown), fn ($name) => ! self::usedInSavedContent($name));
+        $uniqueUnknown = array_values(array_unique($unknown));
+        $lookups = 0;
+        $unknown = array_filter($uniqueUnknown, static function (string $name) use (&$lookups): bool {
+            // Bound unknown-block DB scans per markup check.
+            if ($lookups >= 25) {
+                return true;
+            }
+            $lookups++;
+
+            return ! self::usedInSavedContent($name);
+        });
         if ($unknown) {
             $messages = array_map(
                 fn ($name) => sprintf('Unknown block type "%s"%s: it would save but render nothing.', $name, self::closestHint($name, self::registeredNames(), 'closest registered')),
@@ -289,7 +299,7 @@ final class MarkupLint
         $like = '%'.$wpdb->esc_like('<!-- wp:'.$serialized.' ').'%';
 
         return (bool) $wpdb->get_var($wpdb->prepare(
-            "SELECT 1 FROM {$wpdb->posts} WHERE post_type <> 'revision' AND post_status <> 'auto-draft' AND post_content LIKE %s LIMIT 1",
+            "SELECT 1 FROM {$wpdb->posts} WHERE post_type <> 'revision' AND post_status NOT IN ('auto-draft', 'trash') AND post_content LIKE %s LIMIT 1",
             $like,
         ));
     }

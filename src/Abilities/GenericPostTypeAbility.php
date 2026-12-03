@@ -363,19 +363,20 @@ final class GenericPostTypeAbility
 
         $data = self::restResponseData($response);
 
-        if ($lang && ! empty($data['id'])) {
-            self::assignLanguage((int) $data['id'], $lang);
+        // Templates expose composite ids in `id`, the numeric post id in `wp_id`.
+        $numericId = (int) ($data['wp_id'] ?? $data['id'] ?? 0);
+
+        if ($lang && $numericId) {
+            self::assignLanguage($numericId, $lang);
         }
 
-        if ($seo && ! empty($data['id'])) {
-            $seoResult = self::updateSeo((int) $data['id'], $seo);
+        if ($seo && $numericId) {
+            $seoResult = self::updateSeo($numericId, $seo);
             if (is_wp_error($seoResult)) {
                 $data['seo_error'] = $seoResult->get_error_message();
             }
         }
 
-        // Templates expose composite ids in `id`, the numeric post id in `wp_id`.
-        $numericId = (int) ($data['wp_id'] ?? $data['id'] ?? 0);
         if ($acfFields && is_array($acfFields) && $numericId && ($fieldsErrors = self::updateAcfFields($numericId, $acfFields))) {
             $data['fields_errors'] = $fieldsErrors;
         }

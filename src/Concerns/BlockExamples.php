@@ -53,7 +53,7 @@ trait BlockExamples
         // Auto-discover by well-known slugs.
         foreach (['demo-blocks', 'block-demo', 'design-system', 'styleguide'] as $slug) {
             $page = get_page_by_path($slug);
-            if ($page && $page->post_status === 'publish') {
+            if ($page && $page->post_status === 'publish' && $page->post_password === '') {
                 return $page->ID;
             }
         }

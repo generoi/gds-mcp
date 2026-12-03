@@ -138,6 +138,15 @@ final class TranslationAuditAbility
         $languages = self::getAllLanguages();
         $languageSlugs = array_column($languages, 'slug');
         $targetLanguage = $input['lang'] ?? null;
+        if ($targetLanguage !== null && $targetLanguage !== '') {
+            if (! is_string($targetLanguage) || ! in_array($targetLanguage, $languageSlugs, true)) {
+                return new WP_Error('invalid_language', sprintf(
+                    'Invalid language "%s". Available: %s.',
+                    (string) $targetLanguage,
+                    implode(', ', $languageSlugs)
+                ));
+            }
+        }
         $status = $input['status'] ?? 'publish';
         $perPage = max(1, min(500, (int) ($input['per_page'] ?? self::PER_PAGE)));
         $page = max(1, (int) ($input['page'] ?? 1));

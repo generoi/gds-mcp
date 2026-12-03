@@ -100,20 +100,6 @@ final class LinkTranslationsAbility
             return $error;
         }
 
-        // Linking rewrites each post's language and translation group, so it
-        // takes the same permission editing those posts does. Checked here
-        // because this ability writes through the pll_* helpers rather than a
-        // REST controller, and nothing else in the path checks at all.
-        foreach ($normalized as $id) {
-            if (! current_user_can('edit_post', $id)) {
-                return new WP_Error(
-                    'forbidden',
-                    sprintf('You do not have permission to edit post %d.', $id),
-                    ['status' => 403]
-                );
-            }
-        }
-
         // Overwriting a post's translation group can also unlink existing
         // siblings in other languages; require edit_post on every sibling that
         // would be dropped or altered before reporting conflicts or mutating.
@@ -190,6 +176,18 @@ final class LinkTranslationsAbility
             $post = get_post($id);
             if (! $post) {
                 return new WP_Error('post_not_found', sprintf('Post %d (claimed "%s") does not exist.', $id, $lang));
+            }
+            // Check edit_post before inspecting post_type so unauthorized
+            // callers cannot probe another user's post type.
+            if (! current_user_can('edit_post', $id)) {
+                return new WP_Error(
+                    'forbidden',
+                    sprintf('You do not have permission to edit post %d.', $id),
+                    ['status' => 403]
+                );
+            }
+            if (function_exists('pll_is_translated_post_type') && ! pll_is_translated_post_type($post->post_type)) {
+                return new WP_Error('not_translatable', sprintf('Post type "%s" is not enabled for Polylang translation.', $post->post_type));
             }
             $postTypes[$post->post_type] = true;
         }

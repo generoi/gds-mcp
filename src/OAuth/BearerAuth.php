@@ -55,7 +55,7 @@ final class BearerAuth
         }
 
         $token = self::bearerToken();
-        if ($token === null) {
+        if ($token === null || ! Server::isSecure()) {
             return $user;
         }
 

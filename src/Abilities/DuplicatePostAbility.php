@@ -72,6 +72,10 @@ final class DuplicatePostAbility
             return new WP_Error('post_not_found', 'Source post not found.');
         }
 
+        if (! ContentPostTypes::allows($source->post_type) || $source->post_type === 'attachment') {
+            return new WP_Error('invalid_post_type', sprintf('Post type "%s" cannot be duplicated.', $source->post_type));
+        }
+
         if (! current_user_can('edit_post', $sourceId)) {
             return new WP_Error('forbidden', 'You do not have permission to read this post.', ['status' => 403]);
         }

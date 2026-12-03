@@ -227,7 +227,8 @@ final class SeoFields
      */
     public static function writeTerm(WP_Term $term, array $stored): void
     {
-        $current = (array) WPSEO_Taxonomy_Meta::get_term_meta($term->term_id, $term->taxonomy);
+        $existing = WPSEO_Taxonomy_Meta::get_term_meta($term->term_id, $term->taxonomy);
+        $current = is_array($existing) ? $existing : [];
         WPSEO_Taxonomy_Meta::set_values($term->term_id, $term->taxonomy, array_merge($current, $stored));
         self::touchTerm($term);
     }
@@ -379,8 +380,8 @@ final class SeoFields
         if ($attachmentId <= 0) {
             return '';
         }
-        if (! wp_attachment_is_image($attachmentId)) {
-            return new WP_Error('invalid_image', "Attachment {$attachmentId} is not an image.");
+        if (! wp_attachment_is_image($attachmentId) || ! current_user_can('read_post', $attachmentId)) {
+            return new WP_Error('invalid_image', "Attachment {$attachmentId} is not an accessible image.");
         }
 
         return (string) $attachmentId;

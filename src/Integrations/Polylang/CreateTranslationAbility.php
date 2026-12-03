@@ -118,6 +118,10 @@ final class CreateTranslationAbility
             return new WP_Error('forbidden', 'You do not have permission to read this post.', ['status' => 403]);
         }
 
+        if (function_exists('pll_is_translated_post_type') && ! pll_is_translated_post_type($source->post_type)) {
+            return new WP_Error('not_translatable', sprintf('Post type "%s" is not enabled for Polylang translation.', $source->post_type));
+        }
+
         $typeObj = get_post_type_object($source->post_type);
         if (! $typeObj || ! current_user_can($typeObj->cap->create_posts)) {
             return new WP_Error('forbidden', 'You do not have permission to create posts of this type.', ['status' => 403]);
@@ -126,6 +130,15 @@ final class CreateTranslationAbility
         $langError = self::validateLanguage($language);
         if ($langError) {
             return $langError;
+        }
+
+        $sourceLang = pll_get_post_language($sourceId);
+        if (! is_string($sourceLang) || $sourceLang === '') {
+            return new WP_Error('missing_source_language', 'Source post has no Polylang language assigned. Assign a language to the source post first.');
+        }
+
+        if (isset($input['featured_media']) && (int) $input['featured_media'] > 0 && ! current_user_can('read_post', (int) $input['featured_media'])) {
+            return new WP_Error('forbidden', 'You do not have permission to use that featured_media attachment.', ['status' => 403]);
         }
 
         // Check if translation already exists.
@@ -194,7 +207,7 @@ final class CreateTranslationAbility
         pll_save_post_translations($translations);
 
         self::copyPostMeta($sourceId, $newId, duplicate: false);
-        self::copyPostTaxonomies($sourceId, $newId, $source->post_type);
+        self::copyPostTaxonomies($sourceId, $newId, $source->post_type, $language);
 
         $thumbnailId = (int) ($input['featured_media'] ?? get_post_thumbnail_id($sourceId));
         if (! isset($input['featured_media']) && $thumbnailId) {

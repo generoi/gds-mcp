@@ -109,7 +109,7 @@ final class FeedGuard
      * @param  array<string, mixed>  $incoming
      * @return array<string, mixed>
      */
-    public static function mergeMeta(array $existing, array $incoming): array
+    public static function mergeMeta(array $existing, array $incoming, string $addonSlug = ''): array
     {
         if (isset($incoming['requestHeaders']) && is_array($incoming['requestHeaders'])
             && isset($existing['requestHeaders']) && is_array($existing['requestHeaders'])) {
@@ -123,18 +123,28 @@ final class FeedGuard
             $incoming['requestURL'] = $existing['requestURL'];
         }
 
-        return array_merge($existing, self::stripMasks($incoming));
+        return array_merge($existing, self::stripMasks($incoming, $addonSlug));
     }
 
     /**
-     * Remove placeholder mask values so a masked secret is never stored verbatim.
+     * Remove placeholder mask values from secret fields (and webhook auth
+     * headers) so a masked secret is never stored verbatim, without altering
+     * ordinary non-secret fields.
      *
      * @param  array<string, mixed>  $meta
      * @return array<string, mixed>
      */
-    public static function stripMasks(array $meta): array
+    public static function stripMasks(array $meta, string $addonSlug = ''): array
     {
-        $filtered = array_filter($meta, static fn ($value): bool => $value !== self::MASK);
+        $secretKeys = $addonSlug !== '' ? array_flip(self::secretFields($addonSlug)) : null;
+        $filtered = [];
+        foreach ($meta as $key => $value) {
+            $isSecretKey = $secretKeys === null || isset($secretKeys[(string) $key]);
+            if ($isSecretKey && $value === self::MASK) {
+                continue;
+            }
+            $filtered[$key] = $value;
+        }
         if (isset($filtered['requestHeaders']) && is_array($filtered['requestHeaders'])) {
             foreach ($filtered['requestHeaders'] as $i => $row) {
                 if (is_array($row) && ($row['value'] ?? null) === self::MASK) {

@@ -69,11 +69,11 @@ final class UpdateStringTranslationAbility
             return new WP_Error('polylang_not_active', 'Polylang is not active.');
         }
 
-        $string = $input['string'] ?? '';
-        $language = $input['lang'] ?? '';
-        $translation = $input['translation'] ?? '';
+        $string = isset($input['string']) ? (string) $input['string'] : '';
+        $language = isset($input['lang']) ? (string) $input['lang'] : '';
+        $translation = isset($input['translation']) ? (string) $input['translation'] : '';
 
-        if (empty($string) || empty($language) || empty($translation)) {
+        if ($string === '' || $language === '' || $translation === '') {
             return new WP_Error('missing_fields', 'string, language, and translation are all required.');
         }
 
@@ -101,9 +101,12 @@ final class UpdateStringTranslationAbility
         $mo = new PLL_MO;
         $mo->import_from_db($langObject);
 
-        // Get previous translation.
-        $previous = $mo->translate($string);
-        $previous = ($previous !== $string && $previous !== '') ? $previous : null;
+        // Get previous translation from stored entries so a same-as-source
+        // translation or "0" is preserved instead of treated as missing.
+        $prevEntry = $mo->entries[$string] ?? null;
+        $previous = ($prevEntry && isset($prevEntry->translations[0]) && $prevEntry->translations[0] !== '')
+            ? (string) $prevEntry->translations[0]
+            : null;
         $translation = RegisteredStrings::sanitizeTranslation($string, $translation, $mo->translate_if_any($string));
 
         // Add/update the translation entry.

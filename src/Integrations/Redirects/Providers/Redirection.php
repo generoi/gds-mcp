@@ -44,17 +44,28 @@ final class Redirection
      */
     public static function create(string $from, string $to, array $input): array|WP_Error
     {
-        if (preg_match('/[\x00-\x1F\x7F]/', $from) === 1 || ! ManageRedirectsAbility::isSafeTarget($to)) {
+        $statusCode = (int) ($input['status_code'] ?? 301);
+        $isGone = $statusCode === 410 && $to === '';
+
+        if (preg_match('/[\x00-\x1F\x7F]/', $from) === 1 || (! $isGone && ! ManageRedirectsAbility::isSafeTarget($to))) {
             return new WP_Error('invalid_to', '"to" must be a relative path or an http/https URL.');
+        }
+
+        $groupId = 1;
+        if (class_exists('Red_Group')) {
+            $groups = \Red_Group::get_all();
+            if (is_array($groups) && isset($groups[0]['id'])) {
+                $groupId = (int) $groups[0]['id'];
+            }
         }
 
         $redirect = Red_Item::create([
             'url' => $from,
-            'action_data' => ['url' => $to],
-            'action_code' => $input['status_code'] ?? 301,
-            'action_type' => 'url',
+            'action_data' => $isGone ? null : ['url' => $to],
+            'action_code' => $statusCode,
+            'action_type' => $isGone ? 'error' : 'url',
             'match_type' => 'url',
-            'group_id' => 1,
+            'group_id' => $groupId,
             'title' => $input['notes'] ?? '',
         ]);
 
