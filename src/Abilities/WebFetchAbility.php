@@ -164,20 +164,25 @@ final class WebFetchAbility
             return $needs;
         }
 
-        // (a) User-approved list.
-        if (self::isHostTrusted($host)) {
-            return false;
-        }
-
-        // (b) wp_validate_redirect is WP's standard "would I send a user
-        // here?" check — if WP considers this URL safe to redirect to, we
-        // consider it safe to fetch. Returns the fallback (empty string)
-        // when the host isn't in allowed_redirect_hosts.
-        if (function_exists('wp_validate_redirect') && wp_validate_redirect($url, '') === $url) {
+        if (self::isAutoTrustedUrl($url, $host)) {
             return false;
         }
 
         return $needs;
+    }
+
+    /**
+     * Whether a URL is auto-trusted for gds-assistant approval skipping:
+     * either on the user/site trusted-host list or accepted by WordPress's
+     * wp_validate_redirect() trust boundary.
+     */
+    private static function isAutoTrustedUrl(string $url, string $host): bool
+    {
+        if (self::isHostTrusted($host)) {
+            return true;
+        }
+
+        return function_exists('wp_validate_redirect') && wp_validate_redirect($url, '') === $url;
     }
 
     /**
@@ -318,9 +323,17 @@ final class WebFetchAbility
         }
 
         // Every redirect hop too: an allowed host may redirect anywhere.
-        $beforeHop = ! is_array($allowlist) ? null : static function (string $hopUrl) use ($allowlist): void {
-            $hopHost = (string) wp_parse_url($hopUrl, PHP_URL_HOST);
-            if (! self::hostMatchesAllowlist($hopHost, $allowlist)) {
+        // When no explicit allowlist is set but the initial URL was auto-trusted
+        // (so gds-assistant skipped approval), keep redirects within the same
+        // auto-trusted boundary so an open redirect on a trusted host cannot
+        // reach an untrusted external host without approval.
+        $initialAutoTrusted = ! is_array($allowlist) && self::isAutoTrustedUrl($url, $host);
+        $beforeHop = static function (string $hopUrl) use ($allowlist, $initialAutoTrusted, $host): void {
+            $hopHost = strtolower((string) wp_parse_url($hopUrl, PHP_URL_HOST));
+            if (is_array($allowlist) && ! self::hostMatchesAllowlist($hopHost, $allowlist)) {
+                throw new RequestsException(sprintf(self::HOST_NOT_ALLOWED, $hopHost), 'gds_mcp_host_not_allowed');
+            }
+            if ($initialAutoTrusted && $hopHost !== $host && ! self::isAutoTrustedUrl($hopUrl, $hopHost)) {
                 throw new RequestsException(sprintf(self::HOST_NOT_ALLOWED, $hopHost), 'gds_mcp_host_not_allowed');
             }
         };
@@ -434,7 +447,7 @@ final class WebFetchAbility
     {
         $doc = new \DOMDocument;
         $previous = libxml_use_internal_errors(true);
-        $doc->loadHTML('<?xml encoding="UTF-8">'.$html, LIBXML_NOWARNING | LIBXML_NOERROR);
+        $doc->loadHTML('<?xml encoding="UTF-8"?>'.$html, LIBXML_NOWARNING | LIBXML_NOERROR | LIBXML_NONET);
         libxml_clear_errors();
         libxml_use_internal_errors($previous);
         $xpath = new \DOMXPath($doc);

@@ -175,10 +175,17 @@ final class BulkUpdatePostsAbility
 
                 continue;
             }
-            if ($setStatus === 'trash' && ! current_user_can('delete_post', $post->ID)) {
-                $errors[] = ['id' => $post->ID, 'error' => 'You do not have permission to trash this post.'];
+            if ($setStatus === 'trash') {
+                if (! current_user_can('delete_post', $post->ID)) {
+                    $errors[] = ['id' => $post->ID, 'error' => 'You do not have permission to trash this post.'];
 
-                continue;
+                    continue;
+                }
+                if (self::isTrashlessPostType($post->post_type)) {
+                    $errors[] = ['id' => $post->ID, 'error' => sprintf('Post type "%s" does not support trash.', $post->post_type)];
+
+                    continue;
+                }
             }
 
             if (! $dryRun) {
@@ -189,10 +196,23 @@ final class BulkUpdatePostsAbility
 
                 if ($setStatus && $setStatus !== $post->post_status) {
                     // Trashing goes through wp_trash_post() so it is a real,
-                    // restorable trash (slug freed, prior status kept).
-                    $result = $setStatus === 'trash'
-                        ? (wp_trash_post($post->ID) ?: new WP_Error('trash_failed', 'Could not move the post to trash.'))
-                        : wp_update_post(['ID' => $post->ID, 'post_status' => $setStatus], true);
+                    // restorable trash (slug freed, prior status kept); moving
+                    // out of trash goes through wp_untrash_post() so the
+                    // __trashed slug suffix and trash meta are cleaned up.
+                    if ($setStatus === 'trash') {
+                        $result = wp_trash_post($post->ID) ?: new WP_Error('trash_failed', 'Could not move the post to trash.');
+                    } elseif ($post->post_status === 'trash') {
+                        $untrashed = wp_untrash_post($post->ID);
+                        if (! $untrashed) {
+                            $result = new WP_Error('untrash_failed', 'Could not restore the post from trash.');
+                        } elseif (get_post_status($post->ID) !== $setStatus) {
+                            $result = wp_update_post(['ID' => $post->ID, 'post_status' => $setStatus], true);
+                        } else {
+                            $result = $post->ID;
+                        }
+                    } else {
+                        $result = wp_update_post(['ID' => $post->ID, 'post_status' => $setStatus], true);
+                    }
                     if (is_wp_error($result)) {
                         $errors[] = ['id' => $post->ID, 'error' => $result->get_error_message()];
                     } else {
@@ -284,6 +304,15 @@ final class BulkUpdatePostsAbility
         return $result;
     }
 
+    private static function isTrashlessPostType(string $postType): bool
+    {
+        if ($postType === 'attachment') {
+            return ! (defined('MEDIA_TRASH') && MEDIA_TRASH);
+        }
+
+        return in_array($postType, ['wp_font_family', 'wp_font_face'], true);
+    }
+
     private static function canTouchMeta(string $cap, int $postId, string $key): bool
     {
         if (! current_user_can($cap, $postId, $key)) {
@@ -347,10 +376,21 @@ final class BulkUpdatePostsAbility
 
         $query = new WP_Query($queryArgs);
 
-        if (empty($query->posts)) {
+        // Silently drop posts the caller cannot edit/trash in query mode so
+        // dynamic queries cannot act as an existence oracle for private/draft
+        // posts belonging to other users.
+        $needsDelete = ($input['set_status'] ?? null) === 'trash';
+        $posts = array_values(array_filter(
+            $query->posts,
+            static fn ($post): bool => $post instanceof \WP_Post
+                && current_user_can('edit_post', $post->ID)
+                && (! $needsDelete || current_user_can('delete_post', $post->ID))
+        ));
+
+        if (empty($posts)) {
             return new WP_Error('no_posts_found', 'No posts match the specified filters.');
         }
 
-        return $query->posts;
+        return $posts;
     }
 }

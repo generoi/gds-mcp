@@ -8,7 +8,7 @@ final class YoastRedirects
 {
     public static function isAvailable(): bool
     {
-        return defined('WPSEO_VERSION');
+        return defined('WPSEO_PREMIUM_FILE') || class_exists('WPSEO_Redirect_Manager');
     }
 
     /**
@@ -56,8 +56,9 @@ final class YoastRedirects
      */
     public static function create(string $from, string $to, array $input): array|WP_Error
     {
-        // For Yoast, "from" must be a post ID or permalink.
-        $postId = is_numeric($from) ? (int) $from : url_to_postid($from);
+        // For Yoast, "from" must be a post ID or permalink (resolve relative paths against home_url).
+        $lookupUrl = str_starts_with($from, '/') ? home_url($from) : $from;
+        $postId = is_numeric($from) ? (int) $from : url_to_postid($lookupUrl);
 
         if (! $postId || ! get_post($postId)) {
             return new WP_Error('invalid_post', 'Yoast redirects require a valid post ID or URL that maps to a post.');

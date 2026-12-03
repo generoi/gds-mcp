@@ -318,4 +318,40 @@ class BulkUpdatePostsAbilityTest extends WP_UnitTestCase
 
         $this->assertSame([$draft], array_column($result['posts'], 'id'));
     }
+
+    public function test_query_mode_does_not_leak_unauthorized_post_ids_to_contributors(): void
+    {
+        $admin = self::factory()->user->create(['role' => 'administrator']);
+        $contributor = self::factory()->user->create(['role' => 'contributor']);
+        $secretDraft = self::factory()->post->create(['post_status' => 'draft', 'post_author' => $admin]);
+
+        wp_set_current_user($contributor);
+
+        $result = (new BulkUpdatePostsAbility)->execute([
+            'post_type' => 'post',
+            'status' => 'draft',
+            'set_meta' => ['flag' => '1'],
+            'dry_run' => true,
+        ]);
+
+        $this->assertWPError($result);
+        $this->assertSame('no_posts_found', $result->get_error_code());
+        $this->assertStringNotContainsString((string) $secretDraft, $result->get_error_message());
+    }
+
+    public function test_moving_post_out_of_trash_restores_slug_via_wp_untrash_post(): void
+    {
+        $postId = self::factory()->post->create(['post_status' => 'publish', 'post_name' => 'clean-slug']);
+        wp_trash_post($postId);
+        $this->assertStringContainsString('__trashed', get_post($postId)->post_name);
+
+        $result = (new BulkUpdatePostsAbility)->execute([
+            'post_ids' => [$postId],
+            'set_status' => 'draft',
+        ]);
+
+        $this->assertIsArray($result);
+        $this->assertSame('draft', get_post_status($postId));
+        $this->assertSame('clean-slug', get_post($postId)->post_name);
+    }
 }

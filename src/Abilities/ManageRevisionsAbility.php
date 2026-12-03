@@ -195,6 +195,10 @@ final class ManageRevisionsAbility
             return new WP_Error('post_not_found', 'Post not found.');
         }
 
+        if (! current_user_can('edit_post', $postId)) {
+            return new WP_Error('forbidden', 'You do not have permission to access revisions for this post.', ['status' => 403]);
+        }
+
         $route = self::getRestRoute($post->post_type);
         if (! $route) {
             return new WP_Error('invalid_post_type', "Post type '{$post->post_type}' is not available via REST API.");

@@ -225,7 +225,8 @@ trait RestDelegation
     protected static function getRestInputSchema(string $route, array $extra = [], string $method = 'GET'): array
     {
         $useCache = ! (defined('WP_DEBUG') && WP_DEBUG);
-        $cacheKey = 'gds_mcp_input_schema_'.md5($route.$method.serialize($extra));
+        $cacheVersion = (int) get_option('gds_mcp_schema_cache_version', 1);
+        $cacheKey = 'gds_mcp_input_schema_'.md5($cacheVersion.'|'.$route.$method.serialize($extra));
         if ($useCache) {
             $cached = get_transient($cacheKey);
             if ($cached !== false) {

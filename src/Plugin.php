@@ -52,8 +52,8 @@ class Plugin
         Integrations\Polylang\RegisteredStrings::register();
 
         // Clear cached schemas when plugins change (abilities may differ)
-        add_action('activated_plugin', [self::class, 'clearSchemaCache']);
-        add_action('deactivated_plugin', [self::class, 'clearSchemaCache']);
+        add_action('activated_plugin', [self::class, 'clearSchemaCache'], 10, 2);
+        add_action('deactivated_plugin', [self::class, 'clearSchemaCache'], 10, 2);
 
         // WooCommerce — bridge its built-in abilities into the global registry
         // so they're available outside the /woocommerce/mcp endpoint. Deferred
@@ -92,17 +92,37 @@ class Plugin
             .'</p></div>';
     }
 
-    public static function clearSchemaCache(): void
+    public static function clearSchemaCache(string $plugin = '', bool $networkWide = false): void
     {
-        global $wpdb;
-        // The timeout rows too, or each one is left behind for good.
-        $wpdb->query(
-            $wpdb->prepare(
-                "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s",
-                $wpdb->esc_like('_transient_gds_mcp_input_schema').'%',
-                $wpdb->esc_like('_transient_timeout_gds_mcp_input_schema').'%'
-            )
-        );
+        $clearCurrentSite = static function (): void {
+            global $wpdb;
+
+            // Bump a version counter so external object caches (Redis/Memcached)
+            // miss immediately even when transients are not stored in wp_options.
+            update_option('gds_mcp_schema_cache_version', (int) get_option('gds_mcp_schema_cache_version', 1) + 1, false);
+
+            $names = $wpdb->get_col(
+                $wpdb->prepare(
+                    "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s",
+                    $wpdb->esc_like('_transient_gds_mcp_input_schema_').'%'
+                )
+            );
+            foreach ($names as $name) {
+                delete_transient(substr($name, strlen('_transient_')));
+            }
+        };
+
+        if ($networkWide && is_multisite()) {
+            foreach (get_sites(['fields' => 'ids', 'number' => 0]) as $siteId) {
+                switch_to_blog((int) $siteId);
+                $clearCurrentSite();
+                restore_current_blog();
+            }
+
+            return;
+        }
+
+        $clearCurrentSite();
     }
 
     public function registerCategory(): void
@@ -188,7 +208,7 @@ class Plugin
         }
 
         // Redirects -- if any supported redirect plugin is active
-        if (function_exists('srm_create_redirect') || class_exists('Red_Item') || defined('WPSEO_VERSION')) {
+        if (function_exists('srm_create_redirect') || class_exists('Red_Item') || Integrations\Redirects\Providers\YoastRedirects::isAvailable()) {
             Integrations\Redirects\ManageRedirectsAbility::register();
         }
     }

@@ -41,6 +41,8 @@ class CapabilityPolicyTest extends WP_UnitTestCase
         $this->assertSame('edit_posts', CapabilityPolicy::capabilityFor('gds/blocks-patch'));
         $this->assertSame('upload_files', CapabilityPolicy::capabilityFor('gds/media-upload'));
         $this->assertSame('manage_options', CapabilityPolicy::capabilityFor('gds/cache-clear'));
+        $this->assertSame('manage_options', CapabilityPolicy::capabilityFor('gds/strings-list'));
+        $this->assertSame('manage_options', CapabilityPolicy::capabilityFor('gds/strings-update'));
         $this->assertSame('manage_options', CapabilityPolicy::capabilityFor('gds/redirects-manage'));
 
         // Registered abilities carry it as their permission_callback.

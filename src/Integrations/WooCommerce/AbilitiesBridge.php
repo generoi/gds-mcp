@@ -26,7 +26,7 @@ final class AbilitiesBridge
 {
     public static function register(): void
     {
-        if (! self::isWooCommerceMcpAvailable()) {
+        if (! self::isWooCommerceMcpAvailable() || ! self::isFeatureEnabled()) {
             return;
         }
 
@@ -86,6 +86,14 @@ final class AbilitiesBridge
         if ($allowed) {
             return true;
         }
+        // Never widen a request on WooCommerce's own /woocommerce/mcp endpoint:
+        // fail closed even if WC renames WooCommerceRestTransport in a future
+        // release.
+        $uri = (string) ($_SERVER['REQUEST_URI'] ?? '');
+        if (str_contains($uri, '/woocommerce/mcp')) {
+            return $allowed;
+        }
+
         // An API-key request on /woocommerce/mcp is scoped by the key's
         // read/write permission; never widen that. Both callbacks sit at
         // priority 10, so which runs last depends on load order — don't rely
@@ -94,9 +102,42 @@ final class AbilitiesBridge
         if (class_exists($transport) && $transport::get_current_user_permissions() !== null) {
             return $allowed;
         }
-        $isRead = in_array(strtoupper($method), ['GET', 'HEAD', 'OPTIONS'], true);
+
+        $verb = strtoupper($method);
+        if (is_object($controller)) {
+            $controllerAllowed = self::checkControllerPermission($controller, $verb);
+            if ($controllerAllowed !== null) {
+                return $controllerAllowed;
+            }
+        }
+
+        $isRead = in_array($verb, ['GET', 'HEAD', 'OPTIONS'], true);
 
         return current_user_can($isRead ? 'edit_others_shop_orders' : 'manage_woocommerce');
+    }
+
+    /**
+     * Delegate to the WooCommerce REST controller's own permission callback
+     * when available, so per-resource capabilities (customers/PII, settings,
+     * coupons, products, orders) are respected instead of a blanket role check.
+     */
+    private static function checkControllerPermission(object $controller, string $verb): ?bool
+    {
+        $callback = match ($verb) {
+            'GET', 'HEAD', 'OPTIONS' => 'get_items_permissions_check',
+            'POST' => 'create_item_permissions_check',
+            'PUT', 'PATCH' => 'update_item_permissions_check',
+            'DELETE' => 'delete_item_permissions_check',
+            default => null,
+        };
+
+        if ($callback === null || ! method_exists($controller, $callback)) {
+            return null;
+        }
+
+        $result = $controller->{$callback}(new \WP_REST_Request($verb));
+
+        return $result === true;
     }
 
     private static function isWooCommerceMcpAvailable(): bool

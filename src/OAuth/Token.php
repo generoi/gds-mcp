@@ -169,6 +169,12 @@ final class Token
             return false;
         }
 
+        // RFC 7636 §4.1: 43-128 characters from unreserved URI set [A-Za-z0-9-._~].
+        $len = strlen($verifier);
+        if ($len < 43 || $len > 128 || preg_match('/^[A-Za-z0-9\-._~]+$/', $verifier) !== 1) {
+            return false;
+        }
+
         $computed = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
 
         return hash_equals($challenge, $computed);

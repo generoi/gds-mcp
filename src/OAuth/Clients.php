@@ -43,6 +43,15 @@ final class Clients
     private const THROTTLE_PREFIX = 'gds_mcp_oauth_reg_';
 
     /**
+     * Maximum registration JSON body size (bytes) and redirect_uris bounds.
+     */
+    private const MAX_BODY_BYTES = 16384;
+
+    private const MAX_REDIRECT_URIS = 10;
+
+    private const MAX_REDIRECT_URI_LENGTH = 2048;
+
+    /**
      * How long a new registration is safe from eviction: long enough for
      * someone to get through the consent screen.
      */
@@ -73,13 +82,30 @@ final class Clients
         }
         set_transient($throttleKey, $recent + 1, HOUR_IN_SECONDS);
 
-        // RFC 7591 §3.1: the registration request body is JSON.
-        $body = json_decode($rawBody ?? (string) file_get_contents('php://input'), true);
+        // RFC 7591 §3.1: the registration request body is JSON. Cap body size
+        // before decoding so unauthenticated POSTs cannot cause option bloat.
+        $raw = $rawBody ?? (string) file_get_contents('php://input', false, null, 0, self::MAX_BODY_BYTES + 1);
+        if (strlen($raw) > self::MAX_BODY_BYTES) {
+            throw Server::error('invalid_client_metadata', 'Request body is too large.', 413);
+        }
+
+        $body = json_decode($raw, true);
         if (! is_array($body)) {
             throw Server::error('invalid_client_metadata', 'Request body must be a JSON object.');
         }
 
-        $requested = array_map('strval', (array) ($body['redirect_uris'] ?? []));
+        $rawRedirectUris = $body['redirect_uris'] ?? null;
+        if (! is_array($rawRedirectUris) || count($rawRedirectUris) > self::MAX_REDIRECT_URIS) {
+            throw Server::error('invalid_redirect_uri', sprintf('redirect_uris must be an array of at most %d URI strings.', self::MAX_REDIRECT_URIS));
+        }
+
+        $requested = [];
+        foreach ($rawRedirectUris as $uri) {
+            if (! is_string($uri) || strlen($uri) > self::MAX_REDIRECT_URI_LENGTH) {
+                throw Server::error('invalid_redirect_uri', 'Each redirect_uri must be a string of at most 2048 characters.');
+            }
+            $requested[] = $uri;
+        }
         $redirectUris = array_values(array_filter($requested, [self::class, 'isAllowedRedirectUri']));
 
         if ($redirectUris === []) {
@@ -97,12 +123,15 @@ final class Clients
             );
         }
 
+        $rawName = $body['client_name'] ?? 'MCP client';
+        $clientName = is_string($rawName) ? $rawName : 'MCP client';
+
         $client = [
             'client_id' => 'gmc_'.bin2hex(random_bytes(16)),
             // Shown on the consent screen, where a long name could crowd out
             // the callback URL a person is meant to read.
             'client_name' => mb_substr(
-                sanitize_text_field((string) ($body['client_name'] ?? 'MCP client')),
+                sanitize_text_field($clientName),
                 0,
                 80
             ),

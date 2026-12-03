@@ -49,10 +49,7 @@ final class Authorize
             // them and strand the person on "Unknown MCP client". The consent
             // itself is deliberately not carried back — the form is shown
             // again after logging in.
-            throw ResponseException::redirect(wp_login_url(self::callback(
-                Server::endpoint('authorize'),
-                array_diff_key($params, array_flip(['consent', 'nonce']))
-            )));
+            throw ResponseException::redirect(wp_login_url(self::authorizeUrl($params)));
         }
 
         if (! current_user_can(Server::capability())) {
@@ -63,7 +60,8 @@ final class Authorize
                     wp_get_current_user()->user_login
                 ),
                 $redirectUri,
-                $params['state']
+                $params['state'],
+                $params
             );
         }
 
@@ -101,7 +99,7 @@ final class Authorize
         string $resource
     ): void {
         if (! wp_verify_nonce($params['nonce'], self::NONCE_ACTION)) {
-            self::fail(__('This authorization form expired. Try connecting again.', 'gds-mcp'));
+            self::fail(__('This authorization form expired. Try connecting again.', 'gds-mcp'), '', '', $params);
         }
 
         if ($params['consent'] !== 'allow') {
@@ -211,16 +209,20 @@ final class Authorize
      * Render a dead end the person can read, for the cases that must not be
      * redirected anywhere.
      *
+     * @param  array<string, string>|null  $params  OAuth parameters to preserve when signing in as another user.
      * @return never
      */
     private static function fail(
         string $message,
         string $redirectUri = '',
-        string $state = ''
+        string $state = '',
+        ?array $params = null
     ): void {
         $back = $redirectUri === ''
             ? ''
             : self::callback($redirectUri, ['error' => 'access_denied', 'state' => $state]);
+
+        $retryUrl = $params !== null ? self::authorizeUrl($params) : Server::currentUrl();
 
         throw self::page(
             __('Authorization failed', 'gds-mcp'),
@@ -228,9 +230,23 @@ final class Authorize
             .($back !== ''
                 ? '<p><a href="'.esc_url($back).'">'.esc_html__('Return to the application', 'gds-mcp').'</a></p>'
                 : '')
-            .'<p><a href="'.esc_url(wp_logout_url(Server::currentUrl())).'">'
+            .'<p><a href="'.esc_url(wp_logout_url($retryUrl)).'">'
             .esc_html__('Sign in as a different user', 'gds-mcp').'</a></p>',
             403
+        );
+    }
+
+    /**
+     * Rebuild the GET authorize URL from validated parameters so consent POST
+     * failures and login/logout round trips preserve them.
+     *
+     * @param  array<string, string>  $params
+     */
+    private static function authorizeUrl(array $params): string
+    {
+        return self::callback(
+            Server::endpoint('authorize'),
+            array_diff_key($params, array_flip(['consent', 'nonce']))
         );
     }
 

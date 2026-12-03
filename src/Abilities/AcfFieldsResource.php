@@ -180,6 +180,6 @@ final class AcfFieldsResource
             }
         }
 
-        return array_unique($postTypes);
+        return array_values(array_unique($postTypes));
     }
 }

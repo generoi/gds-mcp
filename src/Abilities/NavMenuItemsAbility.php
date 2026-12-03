@@ -527,6 +527,13 @@ final class NavMenuItemsAbility
             return $error;
         }
 
+        if ($newMenuId !== $currentMenuId && self::hasChildItems($currentMenuId, $id)) {
+            return new WP_Error(
+                'has_children',
+                'Cannot move a menu item that has child items to another menu. Move or reparent its children first.'
+            );
+        }
+
         // Capture, BEFORE any mutation, the moved item in full (the move
         // changes its menu term, parent meta and order) and the order of
         // every other item in the source and destination menus, which is all
@@ -968,6 +975,17 @@ final class NavMenuItemsAbility
         }
 
         return null;
+    }
+
+    private static function hasChildItems(int $menuId, int $itemId): bool
+    {
+        foreach ((array) (wp_get_nav_menu_items($menuId, ['post_status' => 'any', 'output' => OBJECT]) ?: []) as $item) {
+            if ((int) $item->menu_item_parent === $itemId) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static function getMenuIdForItem(int $itemId): int

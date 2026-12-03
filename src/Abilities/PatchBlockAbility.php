@@ -159,6 +159,10 @@ final class PatchBlockAbility
             return new WP_Error('forbidden', 'You do not have permission to edit this post.', ['status' => 403]);
         }
 
+        if (! ContentPostTypes::allows($post->post_type)) {
+            return new WP_Error('invalid_post_type', sprintf('Post type "%s" cannot be patched.', $post->post_type));
+        }
+
         $operations = self::normalizeOperations($input);
         if (is_wp_error($operations)) {
             return $operations;
@@ -174,7 +178,7 @@ final class PatchBlockAbility
             $action = $op['action'] ?? 'patch';
             $blockName = $op['block_name'];
             $occurrence = (int) ($op['occurrence'] ?? 1);
-            $searchDepth = min((int) ($op['search_depth'] ?? 10), 50);
+            $searchDepth = max(1, min((int) ($op['search_depth'] ?? 10), 50));
 
             $modifiedCount = 0;
             $opWarnings = self::lintOperation($op, $action, $blockName);
@@ -420,15 +424,6 @@ final class PatchBlockAbility
                 }
             }
 
-            // Auto-sync: when attrs change, update innerHTML using the block type's
-            // attribute source definitions (selector + attribute from block.json).
-            if (isset($op['attrs']) || isset($op['set_attrs'])) {
-                array_push($warnings, ...self::syncAttrsToInnerHtml($block, $oldAttrs, $blockName));
-            }
-            if (isset($op['attrs']) || isset($op['set_attrs']) || isset($op['remove_attrs'])) {
-                self::syncClassNameToInnerHtml($block, $oldAttrs);
-            }
-
             if (isset($op['inner_html'])) {
                 if (! empty($block['innerBlocks'])) {
                     return new WP_Error('has_inner_blocks', 'Cannot set inner_html on a block with inner blocks.');
@@ -451,6 +446,16 @@ final class PatchBlockAbility
 
                 $block['innerHTML'] = $newHtml;
                 $block['innerContent'] = [$newHtml];
+            }
+
+            // Auto-sync: when attrs change without an explicit inner_html
+            // replacement, update innerContent/innerHTML using the block type's
+            // attribute source definitions (selector + attribute from block.json).
+            if (! isset($op['inner_html']) && (isset($op['attrs']) || isset($op['set_attrs']) || isset($op['remove_attrs']))) {
+                array_push($warnings, ...self::syncAttrsToInnerHtml($block, $oldAttrs, $blockName));
+            }
+            if (isset($op['attrs']) || isset($op['set_attrs']) || isset($op['remove_attrs'])) {
+                self::syncClassNameToInnerHtml($block, $oldAttrs);
             }
             if (isset($op['inner_blocks'])) {
                 $newInnerBlocks = self::parseMarkup($op['inner_blocks']);
@@ -553,7 +558,7 @@ final class PatchBlockAbility
                 }
             }
 
-            if (! empty($blocks[$i]['innerBlocks']) && $currentDepth < $maxDepth) {
+            if (! empty($blocks[$i]['innerBlocks']) && $currentDepth + 1 < $maxDepth) {
                 if (self::insertSibling($blocks[$i]['innerBlocks'], $targetName, $occurrence, $maxDepth, $currentDepth + 1, $matchCount, $newBlocks, $position, $insertedAt)) {
                     // Only the direct parent's markup gains placeholders.
                     if ($insertedAt !== null) {
@@ -627,7 +632,7 @@ final class PatchBlockAbility
                 }
             }
 
-            if (! empty($blocks[$i]['innerBlocks']) && $currentDepth < $maxDepth) {
+            if (! empty($blocks[$i]['innerBlocks']) && $currentDepth + 1 < $maxDepth) {
                 $childRemovedAt = [];
                 $done = self::deleteBlocks($blocks[$i]['innerBlocks'], $targetName, $occurrence, $maxDepth, $currentDepth + 1, $matchCount, $deletedCount, $childRemovedAt);
                 foreach ($childRemovedAt as $at) {
@@ -737,9 +742,11 @@ final class PatchBlockAbility
 
         $attrDefs = $blockType->attributes ?? [];
         $newAttrs = $block['attrs'] ?? [];
-        $html = $block['innerHTML'] ?? '';
+        $chunks = ! empty($block['innerContent']) && is_array($block['innerContent'])
+            ? $block['innerContent']
+            : (($block['innerHTML'] ?? '') !== '' ? [$block['innerHTML']] : []);
 
-        if (! $html || ! trim($html)) {
+        if ($chunks === [] || trim(implode('', array_filter($chunks, 'is_string'))) === '') {
             return [];
         }
 
@@ -750,34 +757,34 @@ final class PatchBlockAbility
             $blockName, $key, $htmlAttr, $selector, $why,
         );
 
-        foreach ($newAttrs as $key => $newValue) {
-            $def = $attrDefs[$key] ?? null;
-            if (! $def || ! is_array($def)) {
-                continue;
-            }
+        $keys = array_unique(array_merge(array_keys($newAttrs), array_keys($oldAttrs)));
 
-            // Only handle source: "attribute" (maps to a specific HTML attribute)
-            $source = $def['source'] ?? null;
-            if ($source !== 'attribute') {
+        foreach ($keys as $key) {
+            $def = $attrDefs[$key] ?? null;
+            if (! $def || ! is_array($def) || ($def['source'] ?? null) !== 'attribute') {
                 continue;
             }
 
             $selector = $def['selector'] ?? null;
             $htmlAttr = $def['attribute'] ?? null;
-            if (! $selector || ! $htmlAttr || ! is_string($newValue)) {
+            if (! $selector || ! $htmlAttr) {
                 continue;
             }
 
+            $removed = ! array_key_exists($key, $newAttrs);
+            $newValue = $removed ? null : $newAttrs[$key];
             $oldValue = $oldAttrs[$key] ?? null;
-            if ($oldValue === $newValue) {
+
+            if ($removed) {
+                if (! is_string($oldValue)) {
+                    continue;
+                }
+            } elseif (! is_string($newValue) || $oldValue === $newValue) {
                 continue;
             }
-
-            // Use WP_HTML_Tag_Processor to find the element and update the attribute
-            $processor = new WP_HTML_Tag_Processor($html);
 
             // The selector is typically a simple tag name (a, img, div) or class (.wp-block-button__link)
-            // WP_HTML_Tag_Processor::next_tag() accepts tag name or class queries
+            // WP_HTML_Tag_Processor::next_tag() accepts tag name or class queries.
             $query = self::selectorToQuery($selector);
             if (! $query) {
                 $warnings[] = $unsynced($key, $selector, $htmlAttr, 'that selector is too complex to update automatically');
@@ -785,19 +792,37 @@ final class PatchBlockAbility
                 continue;
             }
 
+            // Sync each string chunk in innerContent so multi-chunk container
+            // blocks (core/cover, core/media-text) keep their HTML in sync too.
             $synced = false;
-            while ($processor->next_tag($query)) {
-                $current = $processor->get_attribute($htmlAttr);
-                // Only update if it matches the old value (or old was null/unset)
-                if ($current === $oldValue || ($oldValue === null && $current !== null)) {
-                    $processor->set_attribute($htmlAttr, $newValue);
+            foreach ($chunks as $idx => $chunk) {
+                if (! is_string($chunk) || trim($chunk) === '') {
+                    continue;
+                }
+
+                $processor = new WP_HTML_Tag_Processor($chunk);
+                $chunkChanged = false;
+                while ($processor->next_tag($query)) {
+                    $current = $processor->get_attribute($htmlAttr);
+                    if ($removed) {
+                        if ($current === $oldValue) {
+                            $processor->remove_attribute($htmlAttr);
+                            $chunkChanged = true;
+                        }
+                    } elseif ($current === $oldValue || ($oldValue === null && $current !== null)) {
+                        $processor->set_attribute($htmlAttr, $newValue);
+                        $chunkChanged = true;
+                    }
+                }
+
+                if ($chunkChanged) {
+                    $chunks[$idx] = $processor->get_updated_html();
                     $synced = true;
                 }
             }
 
             if ($synced) {
                 $modified = true;
-                $html = $processor->get_updated_html();
             } else {
                 $warnings[] = $unsynced($key, $selector, $htmlAttr, 'no element in the saved HTML matched it with the previous value');
             }
@@ -807,15 +832,8 @@ final class PatchBlockAbility
             return $warnings;
         }
 
-        $oldHtml = $block['innerHTML'];
-        $block['innerHTML'] = $html;
-
-        // Update innerContent to match
-        foreach ($block['innerContent'] as &$content) {
-            if (is_string($content) && $content === $oldHtml) {
-                $content = $html;
-            }
-        }
+        $block['innerContent'] = $chunks;
+        $block['innerHTML'] = implode('', array_filter($chunks, 'is_string'));
 
         return $warnings;
     }
@@ -946,7 +964,7 @@ final class PatchBlockAbility
                 }
             }
 
-            if (! empty($block['innerBlocks']) && $currentDepth < $maxDepth) {
+            if (! empty($block['innerBlocks']) && $currentDepth + 1 < $maxDepth) {
                 self::walkBlocks(
                     $block['innerBlocks'],
                     $targetName,

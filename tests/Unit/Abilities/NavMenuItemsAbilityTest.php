@@ -943,6 +943,31 @@ class NavMenuItemsAbilityTest extends TestCase
         $this->assertSame('forbidden', $read->get_error_code());
     }
 
+    public function test_moving_parent_with_children_to_another_menu_is_refused(): void
+    {
+        $otherMenuId = wp_create_nav_menu('Other Menu '.uniqid());
+        $parent = $this->ability->executeCreate([
+            'menu_id' => $this->menuId,
+            'title' => 'Parent',
+            'linked' => ['kind' => 'url', 'url' => 'https://example.com/p'],
+        ]);
+        $this->ability->executeCreate([
+            'menu_id' => $this->menuId,
+            'title' => 'Child',
+            'parent_item_id' => $parent['id'],
+            'linked' => ['kind' => 'url', 'url' => 'https://example.com/c'],
+        ]);
+
+        $moved = $this->ability->executeMove([
+            'id' => $parent['id'],
+            'menu_id' => $otherMenuId,
+            'position' => 1,
+        ]);
+
+        $this->assertWPError($moved);
+        $this->assertSame('has_children', $moved->get_error_code());
+    }
+
     /** @return string[] */
     private function orderedTitles(int $parentItemId = 0): array
     {

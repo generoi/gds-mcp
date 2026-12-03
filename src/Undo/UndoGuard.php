@@ -56,8 +56,27 @@ final class UndoGuard
     /**
      * @param  array<string, mixed>  $data
      */
-    public static function check(string $kind, array $data): ?WP_Error
+    public static function check(string $kind, array $data, int $depth = 0): ?WP_Error
     {
+        if ($kind === 'bulk') {
+            if ($depth > 5) {
+                return null;
+            }
+            $changed = [];
+            foreach ((array) ($data['items'] ?? []) as $item) {
+                if (! is_array($item) || empty($item['kind'])) {
+                    continue;
+                }
+                if ($error = self::check((string) $item['kind'], (array) ($item['data'] ?? []), $depth + 1)) {
+                    $changed[] = $error->get_error_message();
+                }
+            }
+
+            return $changed
+                ? new WP_Error('changed_since', 'Nothing was undone: '.implode(' ', array_unique($changed)))
+                : null;
+        }
+
         if (! isset($data['fingerprint'])) {
             return null;
         }
@@ -79,7 +98,7 @@ final class UndoGuard
             // The undo of a create removes the object: refused once someone
             // changed it since.
             'trash', 'trash-translation', 'delete-menu-item', 'delete-attachment' => self::postState((int) ($data['id'] ?? 0)),
-            'delete-term' => self::termState((int) ($data['term_id'] ?? 0), (string) ($data['taxonomy'] ?? '')),
+            'delete-term' => self::termState((int) ($data['term_id'] ?? 0), (string) ($data['taxonomy'] ?? ''), $data),
             'delete-form' => self::formState((int) ($data['id'] ?? 0)),
             'delete-feed' => self::feedState((int) ($data['feed_id'] ?? 0)),
             'restore-redirect' => self::redirectState($data),
@@ -87,7 +106,7 @@ final class UndoGuard
             'restore-post-content' => ($post = get_post((int) ($data['id'] ?? 0))) ? $post->post_content : null,
             'restore-post-partial' => self::partialState($data),
             'restore-menu-order' => ($post = get_post((int) ($data['id'] ?? 0))) ? (int) $post->menu_order : null,
-            'restore-term' => self::termState((int) ($data['term_id'] ?? 0), (string) ($data['taxonomy'] ?? '')),
+            'restore-term' => self::termState((int) ($data['term_id'] ?? 0), (string) ($data['taxonomy'] ?? ''), $data),
             'restore-form' => self::formState((int) ($data['id'] ?? 0)),
             'restore-feed' => self::feedState((int) ($data['feed_id'] ?? 0)),
             'restore-term-seo' => ($term = get_term((int) ($data['term_id'] ?? 0), (string) ($data['taxonomy'] ?? ''))) instanceof \WP_Term
@@ -98,7 +117,12 @@ final class UndoGuard
             default => null,
         };
 
-        return $state === null ? null : md5((string) wp_json_encode($state));
+        if ($state === null) {
+            return null;
+        }
+        $encoded = wp_json_encode($state);
+
+        return $encoded === false ? null : md5($encoded);
     }
 
     /** @return array<string, mixed>|null */
@@ -139,8 +163,11 @@ final class UndoGuard
         return $state;
     }
 
-    /** @return array<string, mixed>|null */
-    private static function termState(int $termId, string $taxonomy): ?array
+    /**
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>|null
+     */
+    private static function termState(int $termId, string $taxonomy, array $data = []): ?array
     {
         $snapshot = TermFieldsSnapshot::capture($termId, $taxonomy);
         if (! $snapshot) {
@@ -148,10 +175,17 @@ final class UndoGuard
         }
         $state = $snapshot->toArray();
         ksort($state['meta']);
-        // Only the theme locations that hold this menu: another menu put in
-        // another location is no change to this one.
+        // Track theme locations that currently hold this menu OR that this
+        // snapshot intends to reclaim, so a concurrent assignment to a
+        // vacated location is detected before the undo overwrites it.
         if (isset($state['menu'])) {
-            $state['menu']['locations'] = array_filter($state['menu']['locations'], fn ($menuId) => (int) $menuId === $termId);
+            $trackedLocations = array_keys((array) ($data['menu']['locations'] ?? []));
+            $state['menu']['locations'] = array_filter(
+                $state['menu']['locations'],
+                static fn ($menuId, $location): bool => (int) $menuId === $termId || in_array($location, $trackedLocations, true),
+                ARRAY_FILTER_USE_BOTH
+            );
+            ksort($state['menu']['locations']);
         }
 
         return $state;

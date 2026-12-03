@@ -15,21 +15,36 @@ if (! defined('WP_UNINSTALL_PLUGIN')) {
 
 global $wpdb;
 
-$wpdb->query(
-    $wpdb->prepare(
-        "DELETE FROM {$wpdb->usermeta} WHERE meta_key LIKE %s",
-        // Any site's grants: on a network each key starts with the site's table prefix.
-        '%'.$wpdb->esc_like('_gds_mcp_oauth_grant_').'%'
-    )
-);
+// Remove per-user OAuth grants, trusted web-fetch hosts, and daily mail
+// counters, then clear each affected user's meta object cache so persistent
+// object caches (Redis/Memcached) never serve stale credentials.
+$userMetaPatterns = [
+    '%'.$wpdb->esc_like('_gds_mcp_oauth_grant_').'%',
+    '%'.$wpdb->esc_like('gds_mcp_trusted_hosts'),
+    $wpdb->esc_like('_gds_mcp_mail_sent_today_').'%',
+];
 
-// Hosts users trusted for web-fetch (Abilities\WebFetchAbility), per site.
-$wpdb->query(
-    $wpdb->prepare(
-        "DELETE FROM {$wpdb->usermeta} WHERE meta_key LIKE %s",
-        '%'.$wpdb->esc_like('gds_mcp_trusted_hosts')
-    )
-);
+$affectedUsers = [];
+foreach ($userMetaPatterns as $pattern) {
+    $ids = $wpdb->get_col(
+        $wpdb->prepare(
+            "SELECT DISTINCT user_id FROM {$wpdb->usermeta} WHERE meta_key LIKE %s",
+            $pattern
+        )
+    );
+    foreach ($ids as $uid) {
+        $affectedUsers[(int) $uid] = true;
+    }
+    $wpdb->query(
+        $wpdb->prepare(
+            "DELETE FROM {$wpdb->usermeta} WHERE meta_key LIKE %s",
+            $pattern
+        )
+    );
+}
+foreach (array_keys($affectedUsers) as $uid) {
+    wp_cache_delete($uid, 'user_meta');
+}
 
 $removeSiteOptions = static function (): void {
     global $wpdb;
@@ -47,7 +62,23 @@ $removeSiteOptions = static function (): void {
         }
     }
 
+    // Clear OAuth DCR throttle and REST input-schema transients via WP's API so
+    // external object caches drop them too.
+    foreach (['gds_mcp_oauth_reg_', 'gds_mcp_input_schema_'] as $transientPrefix) {
+        $names = $wpdb->get_col(
+            $wpdb->prepare(
+                "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s",
+                $wpdb->esc_like('_transient_'.$transientPrefix).'%'
+            )
+        );
+
+        foreach ($names as $name) {
+            delete_transient(substr($name, strlen('_transient_')));
+        }
+    }
+
     delete_option('gds_mcp_oauth_clients');
+    delete_option('gds_mcp_schema_cache_version');
     wp_clear_scheduled_hook('gds_mcp_oauth_cleanup');
 
     // Polylang strings remembered from wp-admin (Integrations\Polylang\RegisteredStrings).

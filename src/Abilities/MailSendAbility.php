@@ -146,7 +146,7 @@ final class MailSendAbility
             return $bcc;
         }
 
-        $subject = trim((string) ($input['subject'] ?? ''));
+        $subject = trim((string) preg_replace('/[\r\n]+/', ' ', (string) ($input['subject'] ?? '')));
         if ($subject === '') {
             return new WP_Error('missing_subject', 'Subject is required.');
         }

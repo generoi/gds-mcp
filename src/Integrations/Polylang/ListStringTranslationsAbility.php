@@ -72,7 +72,7 @@ final class ListStringTranslationsAbility
     public function execute(mixed $input = []): array|WP_Error
     {
         $input = (array) ($input ?? []);
-        if (! self::polylangAvailable() || ! class_exists('PLL_Admin_Strings')) {
+        if (! self::polylangAvailable() || ! class_exists('PLL_Admin_Strings') || ! class_exists('PLL_MO')) {
             return new WP_Error('polylang_not_active', 'Polylang is not active.');
         }
 
@@ -108,13 +108,18 @@ final class ListStringTranslationsAbility
             $stringValue = $registered['string'] ?? '';
             $stringName = $registered['name'] ?? '';
 
-            // Build translations map.
+            // Build translations map. Check entries directly so a translation
+            // identical to the source string (e.g. a brand name) or "0" is not
+            // reported as untranslated.
             $translations = [];
             foreach ($languages as $lang) {
                 $slug = $lang['slug'];
                 if (isset($moObjects[$slug])) {
-                    $translated = $moObjects[$slug]->translate($stringValue);
-                    $translations[$slug] = ($translated !== $stringValue && $translated !== '') ? $translated : null;
+                    $entry = $moObjects[$slug]->entries[$stringValue] ?? null;
+                    $translated = ($entry && isset($entry->translations[0]) && $entry->translations[0] !== '')
+                        ? (string) $entry->translations[0]
+                        : null;
+                    $translations[$slug] = $translated;
                 } else {
                     $translations[$slug] = null;
                 }

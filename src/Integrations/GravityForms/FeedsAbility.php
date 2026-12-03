@@ -299,9 +299,16 @@ final class FeedsAbility
             if (! is_array($meta)) {
                 return new WP_Error('invalid_meta', 'meta must be an object/array.');
             }
-            $mergedMeta = FeedGuard::mergeMeta((array) $existing['meta'], $meta);
+            $mergedMeta = FeedGuard::mergeMeta((array) $existing['meta'], $meta, (string) $existing['addon_slug']);
             if ($error = FeedGuard::validateWrite((string) $existing['addon_slug'], $mergedMeta)) {
                 return $error;
+            }
+            // GFAPI::update_feed() only finds active feeds because get_feeds()
+            // filters is_active=1 by default. Temporarily activate an inactive
+            // feed around the meta write and restore its active state afterwards.
+            $wasInactive = empty($existing['is_active']);
+            if ($wasInactive) {
+                \GFAPI::update_feed_property($id, 'is_active', 1);
             }
             // GFAPI::update_feed's form_id arg is used to filter the lookup
             // ("feed X belonging to form Y") rather than as a new form_id —
@@ -310,8 +317,14 @@ final class FeedsAbility
             // update_feed() replaces the whole meta, so merge in what is kept.
             // A secret sent back as the mask keeps what is stored.
             $result = \GFAPI::update_feed($id, $mergedMeta);
+            if ($wasInactive && ! array_key_exists('is_active', $input)) {
+                \GFAPI::update_feed_property($id, 'is_active', 0);
+            }
             if (is_wp_error($result)) {
                 return $result;
+            }
+            if ($result === false) {
+                return new WP_Error('update_failed', sprintf('Could not update meta of feed %d.', $id));
             }
         } elseif ($error = FeedGuard::validateWrite((string) $existing['addon_slug'], (array) $existing['meta'])) {
             return $error;
@@ -420,6 +433,9 @@ final class FeedsAbility
         $source = \GFAPI::get_feed($sourceId);
         if (is_wp_error($source)) {
             return $source;
+        }
+        if (! is_array($source)) {
+            return new WP_Error('feed_not_found', "Feed {$sourceId} not found.");
         }
         if (! $source) {
             return new WP_Error('feed_not_found', "Feed {$sourceId} not found.");

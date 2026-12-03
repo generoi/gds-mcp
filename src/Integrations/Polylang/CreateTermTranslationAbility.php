@@ -107,6 +107,10 @@ final class CreateTermTranslationAbility
             return new WP_Error('forbidden', 'You do not have permission to manage terms in this taxonomy.', ['status' => 403]);
         }
 
+        if (function_exists('pll_is_translated_taxonomy') && ! pll_is_translated_taxonomy($taxonomy)) {
+            return new WP_Error('not_translatable', sprintf('Taxonomy "%s" is not enabled for Polylang translation.', $taxonomy));
+        }
+
         $langError = self::validateLanguage($language);
         if ($langError) {
             return $langError;

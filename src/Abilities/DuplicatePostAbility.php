@@ -81,6 +81,10 @@ final class DuplicatePostAbility
             return new WP_Error('variable_product', 'Variable products cannot be duplicated here: the copy would have none of the variations. Use Duplicate in the WooCommerce products list instead.');
         }
 
+        if (! ContentPostTypes::allows($source->post_type) || $source->post_type === 'attachment') {
+            return new WP_Error('invalid_post_type', sprintf('Post type "%s" cannot be duplicated.', $source->post_type));
+        }
+
         $typeObj = get_post_type_object($source->post_type);
         if (! $typeObj || ! current_user_can($typeObj->cap->create_posts)) {
             return new WP_Error('forbidden', 'You do not have permission to create posts of this type.', ['status' => 403]);

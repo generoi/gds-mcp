@@ -604,4 +604,53 @@ class PatchBlockAbilityTest extends WP_UnitTestCase
         $this->assertTrue($result['success']);
         $this->assertSame($this->postId, $result['id']);
     }
+
+    public function test_rejects_disallowed_post_types_like_revisions(): void
+    {
+        $revisionId = wp_save_post_revision($this->postId);
+        $this->assertIsInt($revisionId);
+
+        $result = (new PatchBlockAbility)->execute([
+            'id' => $revisionId,
+            'block_name' => 'core/paragraph',
+            'attrs' => ['align' => 'center'],
+        ]);
+
+        $this->assertInstanceOf(\WP_Error::class, $result);
+        $this->assertSame('invalid_post_type', $result->get_error_code());
+    }
+
+    public function test_search_depth_one_only_matches_top_level_blocks(): void
+    {
+        $postId = self::factory()->post->create([
+            'post_content' => '<!-- wp:group --><div class="wp-block-group"><!-- wp:paragraph --><p>Nested</p><!-- /wp:paragraph --></div><!-- /wp:group -->',
+        ]);
+
+        $result = (new PatchBlockAbility)->execute([
+            'id' => $postId,
+            'block_name' => 'core/paragraph',
+            'search_depth' => 1,
+            'attrs' => ['align' => 'center'],
+        ]);
+
+        $this->assertInstanceOf(\WP_Error::class, $result);
+    }
+
+    public function test_inner_html_with_class_name_keeps_synced_class_on_wrapper(): void
+    {
+        $postId = self::factory()->post->create([
+            'post_content' => '<!-- wp:paragraph --><p>Old</p><!-- /wp:paragraph -->',
+        ]);
+
+        $result = (new PatchBlockAbility)->execute([
+            'id' => $postId,
+            'block_name' => 'core/paragraph',
+            'attrs' => ['className' => 'highlight'],
+            'inner_html' => '<p>New</p>',
+        ]);
+
+        $this->assertIsArray($result);
+        $content = get_post($postId)->post_content;
+        $this->assertStringContainsString('<p class="highlight">New</p>', $content);
+    }
 }

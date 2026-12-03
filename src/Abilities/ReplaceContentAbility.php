@@ -165,6 +165,9 @@ final class ReplaceContentAbility
         if (! current_user_can('edit_post', $postId)) {
             return new WP_Error('forbidden', 'You do not have permission to edit this post.', ['status' => 403]);
         }
+        if (! ContentPostTypes::allows($post->post_type)) {
+            return new WP_Error('invalid_post_type', sprintf('Post type "%s" cannot be edited with content-replace.', $post->post_type));
+        }
 
         $plan = self::planPost($post, $o);
         if (is_wp_error($plan)) {
@@ -241,6 +244,9 @@ final class ReplaceContentAbility
         if (empty($rawIds)) {
             return new WP_Error('missing_id', 'Provide id or a non-empty ids array.');
         }
+        if (count($rawIds) > 200) {
+            return new WP_Error('too_many_ids', 'At most 200 post IDs may be processed in a single call.');
+        }
 
         // ── Plan pass: count + render new content per post, write nothing.
         $plans = [];
@@ -268,8 +274,13 @@ final class ReplaceContentAbility
                 continue;
             }
             if (! current_user_can('edit_post', $postId)) {
-                // No title: the caller may not even read this post.
+                // No title or post_type: the caller may not even read this post.
                 $perPost[] = ['id' => $postId, 'error' => 'forbidden'];
+
+                continue;
+            }
+            if (! ContentPostTypes::allows($post->post_type)) {
+                $perPost[] = ['id' => $postId, 'error' => sprintf('Post type "%s" cannot be edited with content-replace.', $post->post_type)];
 
                 continue;
             }
@@ -287,12 +298,12 @@ final class ReplaceContentAbility
         }
 
         // ── Combined expect_count guard — abort before any write.
-        if ($error = self::expectCountError($input, $total, ['samples' => $samples, 'posts' => $perPost])) {
+        if (! empty($plans) && ($error = self::expectCountError($input, $total, ['samples' => $samples, 'posts' => $perPost]))) {
             return $error;
         }
 
         $result = [
-            'success' => true,
+            'success' => ! empty($plans),
             'search' => $o['search'],
             'replace' => $o['replace'],
             'replaced_count' => $total,
@@ -580,13 +591,17 @@ final class ReplaceContentAbility
 
     /**
      * Replace inside an HTML string, but only in text nodes — never inside tags
-     * (so href/src/class values are never touched).
+     * (including `>` inside quoted attribute values), HTML comments, or raw-text
+     * elements (<script>, <style>, <textarea>).
      *
      * @param  array{pattern: string, ctxPattern: string, replace: string, includeAttrs: bool, count: int, samples: list<string>, error: ?string}  $ctx
      */
     private static function replaceInTextNodes(string $html, array &$ctx): string
     {
-        $parts = preg_split('/(<[^>]*>)/', $html, -1, PREG_SPLIT_DELIM_CAPTURE);
+        // Match raw-text elements wholesale, HTML comments, or tags whose
+        // quoted attribute values may contain `>`. Everything else is text.
+        $tokenPattern = '/(<(?:script|style|textarea)\b[^>]*>[\s\S]*?<\/(?:script|style|textarea)\s*>|<!--[\s\S]*?-->|<(?:"[^"]*"|\'[^\']*\'|[^>"\'])*>)/i';
+        $parts = preg_split($tokenPattern, $html, -1, PREG_SPLIT_DELIM_CAPTURE);
         if ($parts === false) {
             $ctx['error'] = preg_last_error_msg();
 
@@ -594,7 +609,7 @@ final class ReplaceContentAbility
         }
 
         foreach ($parts as $idx => $part) {
-            // Odd indices are the captured tags; even indices are text.
+            // Odd indices are captured tags/comments/raw-text blocks; even indices are text nodes.
             if ($idx % 2 === 1 || $part === '') {
                 continue;
             }

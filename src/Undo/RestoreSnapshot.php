@@ -54,6 +54,10 @@ final class RestoreSnapshot
             return new WP_Error('gds_mcp_read_only', __('This site is in read-only mode.', 'gds-mcp'), ['status' => 403]);
         }
 
+        if (isset($snapshot['blog_id']) && (int) $snapshot['blog_id'] !== get_current_blog_id()) {
+            return new WP_Error('wrong_site', 'This undo snapshot belongs to a different site.', ['status' => 403]);
+        }
+
         $kind = (string) ($snapshot['kind'] ?? '');
         $data = (array) ($snapshot['data'] ?? []);
 
@@ -213,8 +217,12 @@ final class RestoreSnapshot
         $terms = array_diff_key($snapshot->terms, array_flip(PostFieldsSnapshot::TRANSLATION_GROUP_TAXONOMIES));
         if (isset($terms['language']) && function_exists('pll_set_post_language')) {
             $language = $terms['language'] ? get_term((int) $terms['language'][0], 'language') : null;
-            if ($language instanceof \WP_Term && pll_get_post_language($snapshot->id) !== $language->slug) {
-                pll_set_post_language($snapshot->id, $language->slug);
+            if ($language instanceof \WP_Term) {
+                if (pll_get_post_language($snapshot->id) !== $language->slug) {
+                    pll_set_post_language($snapshot->id, $language->slug);
+                }
+            } elseif ($terms['language'] === [] && pll_get_post_language($snapshot->id)) {
+                wp_set_object_terms($snapshot->id, [], 'language', false);
             }
             unset($terms['language']);
         }
@@ -305,8 +313,20 @@ final class RestoreSnapshot
         if (! $snapshot) {
             return new WP_Error('restore_failed', 'Snapshot was missing the post id.');
         }
-        if (! get_post($snapshot->id)) {
+        $current = get_post($snapshot->id);
+        if (! $current) {
             return new WP_Error('restore_failed', "Post {$snapshot->id} no longer exists.");
+        }
+
+        // Refuse if restoring the prior slug would silently collide and get a -2 suffix.
+        if ($snapshot->status !== '' && isset($snapshot->fields['post_name'])) {
+            $slug = $snapshot->fields['post_name'];
+            if ($slug !== '' && $slug !== $current->post_name) {
+                $unique = wp_unique_post_slug($slug, $snapshot->id, $snapshot->status, $current->post_type, $current->post_parent);
+                if ($unique !== $slug) {
+                    return new WP_Error('restore_failed', sprintf('Nothing was undone: the address "%s" this post had is now used by another post, so it would come back as "%s". Rename the other post first.', $slug, $unique));
+                }
+            }
         }
 
         // The meta goes back first, so the status update's save hooks see
@@ -429,12 +449,18 @@ final class RestoreSnapshot
     private static function trashTranslation(array $data): array|WP_Error
     {
         $id = (int) ($data['id'] ?? 0);
-        // Whatever would stop the trash stops the unlinking too.
-        if ($id && get_post($id) && ($refused = self::trashRefusal($id))) {
-            return $refused;
+        // Capture translation group before trashing, then unlink ONLY after
+        // trash succeeds so a failed trash never corrupts translation links.
+        $group = ($id && get_post($id) && function_exists('pll_get_post_translations'))
+            ? pll_get_post_translations($id)
+            : [];
+
+        $trashed = self::trash($data);
+        if (is_wp_error($trashed)) {
+            return $trashed;
         }
-        if ($id && get_post($id) && function_exists('PLL') && isset(PLL()->model)) {
-            $group = pll_get_post_translations($id);
+
+        if ($id && $group && function_exists('PLL') && isset(PLL()->model)) {
             PLL()->model->post->delete_translation($id);
             // A source left with no other translation keeps no group of
             // one, as before the create.
@@ -444,7 +470,7 @@ final class RestoreSnapshot
             }
         }
 
-        return self::trash($data);
+        return $trashed;
     }
 
     /**
@@ -547,7 +573,14 @@ final class RestoreSnapshot
         $order = $after ? (int) $after->menu_order : ($before ? (int) $before->menu_order + 1 : (int) $snapshot->post['menu_order']);
         NavMenuItemsAbility::shiftOrder($menuId, $order, +1);
 
-        $newId = self::recreatePost(new PostFieldsSnapshot($snapshot->id, ['menu_order' => $order] + $snapshot->post, $snapshot->meta, $snapshot->terms, true), 'nav_menu_item');
+        $postFields = ['menu_order' => $order] + $snapshot->post;
+        // If the original ID was reused by another post, drop the old numeric
+        // post_name so recreatePost()/restorePost() won't collide with it.
+        if (get_post($snapshot->id)) {
+            $postFields['post_name'] = '';
+        }
+
+        $newId = self::recreatePost(new PostFieldsSnapshot($snapshot->id, $postFields, $snapshot->meta, $snapshot->terms, true), 'nav_menu_item');
         if (is_wp_error($newId)) {
             // All or nothing: no half-restored item left in the menu.
             NavMenuItemsAbility::shiftOrder($menuId, $order + 1, -1);
@@ -556,8 +589,15 @@ final class RestoreSnapshot
         }
 
         foreach ((array) ($data['children'] ?? []) as $childId) {
-            if (get_post_type((int) $childId) === 'nav_menu_item') {
-                update_post_meta((int) $childId, '_menu_item_menu_item_parent', (string) $newId);
+            $childId = (int) $childId;
+            if (get_post_type($childId) !== 'nav_menu_item' || ! has_term($menuId, 'nav_menu', $childId)) {
+                continue;
+            }
+            $currentParent = (int) get_post_meta($childId, '_menu_item_menu_item_parent', true);
+            // Only reparent children that were left top-level (or still point
+            // at the deleted ID); leave children moved under another parent.
+            if ($currentParent === 0 || $currentParent === $snapshot->id) {
+                update_post_meta($childId, '_menu_item_menu_item_parent', (string) $newId);
             }
         }
 
@@ -776,29 +816,44 @@ final class RestoreSnapshot
         }
 
         // The id alone, first, last or inside a comma-separated list, or as a
-        // serialized string. LIKE, not REGEXP: MySQL's regex engine can fail
-        // on a large value, which would refuse the undo.
-        $metaMatch = '(meta_value = %s OR meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s)';
-        $metaArgs = [(string) $id, $id.',%', '%,'.$id, '%,'.$id.',%', '%'.$wpdb->esc_like('"'.$id.'";').'%'];
+        // serialized string or integer. LIKE, not REGEXP: MySQL's regex engine
+        // can fail on a large value, which would refuse the undo.
+        $metaMatch = '(meta_value = %s OR meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s OR meta_value LIKE %s)';
+        $metaArgs = [
+            (string) $id,
+            $id.',%',
+            '%,'.$id,
+            '%,'.$id.',%',
+            '%'.$wpdb->esc_like('"'.$id.'";').'%',
+            '%'.$wpdb->esc_like('i:'.$id.';').'%',
+        ];
 
         $url = (string) wp_get_attachment_url($id);
-        // The URL with or without a -300x200 size suffix, then its extension:
-        // `photo` must not match `photo-2.png`.
-        $urlPattern = $url !== '' ? preg_quote((string) preg_replace('/\.[^.\/]+$/', '', $url), '/').'(-[0-9]+x[0-9]+)?\\.' : '';
+        // The URL with or without -scaled or a -300x200 size suffix, then its
+        // extension: `photo` must not match `photo-2.png`.
+        $urlPattern = $url !== '' ? preg_quote((string) preg_replace('/(?:-scaled)?\.[^.\/]+$/', '', $url), '/').'(-scaled|-[0-9]+x[0-9]+)?\\.' : '';
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $contentQuery = $urlPattern !== ''
+            ? $wpdb->prepare(
+                "SELECT ID FROM {$wpdb->posts}
+                 WHERE post_type NOT IN ('revision', 'attachment') AND post_status != 'trash'
+                 AND (post_content REGEXP %s OR post_content REGEXP %s)",
+                'wp-image-'.$id.'([^0-9]|$)',
+                $urlPattern
+            )
+            : $wpdb->prepare(
+                "SELECT ID FROM {$wpdb->posts}
+                 WHERE post_type NOT IN ('revision', 'attachment') AND post_status != 'trash'
+                 AND post_content REGEXP %s",
+                'wp-image-'.$id.'([^0-9]|$)'
+            );
+
         $lookups = [
             // Its own rows aside, and _edit_last, which holds a user id.
             ['post', $wpdb->prepare("SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE post_id != %d AND meta_key != '_edit_last' AND {$metaMatch}", $id, ...$metaArgs)],
             ['term', $wpdb->prepare("SELECT DISTINCT term_id FROM {$wpdb->termmeta} WHERE {$metaMatch}", ...$metaArgs)],
-            ['post', $wpdb->prepare(
-                "SELECT ID FROM {$wpdb->posts}
-                 WHERE post_type NOT IN ('revision', 'attachment') AND post_status != 'trash'
-                 AND (post_content REGEXP %s OR (%s != '' AND post_content REGEXP %s))",
-                'wp-image-'.$id.'([^0-9]|$)',
-                $urlPattern,
-                $urlPattern
-            )],
+            ['post', $contentQuery],
         ];
         foreach ($lookups as [$kind, $query]) {
             $found = $wpdb->get_col($query);
@@ -848,12 +903,19 @@ final class RestoreSnapshot
         $objectIds = array_values(array_filter($snapshot->objectIds, fn (int $id) => ! in_array($id, $itemIds, true) && get_post($id)));
 
         // Preferred path: re-insert with the original ids.
-        if ($oldId && $ttId && ! $idReused && ! $ttReused) {
+        $desiredSlug = $snapshot->fields['slug'] !== '' ? $snapshot->fields['slug'] : sanitize_title($snapshot->fields['name']);
+        $desiredParent = (int) $snapshot->fields['parent'];
+        if ($desiredParent > 0 && ! term_exists($desiredParent, $snapshot->taxonomy)) {
+            $desiredParent = 0;
+        }
+        $slugTaken = $desiredSlug !== '' && (bool) get_term_by('slug', $desiredSlug, $snapshot->taxonomy);
+
+        if ($oldId && $ttId && ! $idReused && ! $ttReused && ! $slugTaken) {
             // phpcs:disable WordPress.DB.DirectDatabaseQuery
             $inserted = $wpdb->insert($wpdb->terms, [
                 'term_id' => $oldId,
                 'name' => $snapshot->fields['name'],
-                'slug' => $snapshot->fields['slug'] !== '' ? $snapshot->fields['slug'] : sanitize_title($snapshot->fields['name']),
+                'slug' => $desiredSlug,
                 'term_group' => $snapshot->termGroup,
             ]);
             $inserted = $inserted && $wpdb->insert($wpdb->term_taxonomy, [
@@ -861,7 +923,7 @@ final class RestoreSnapshot
                 'term_id' => $oldId,
                 'taxonomy' => $snapshot->taxonomy,
                 'description' => $snapshot->fields['description'],
-                'parent' => $snapshot->fields['parent'],
+                'parent' => $desiredParent,
                 'count' => 0,
             ]);
             // phpcs:enable
@@ -891,13 +953,13 @@ final class RestoreSnapshot
             return $summary;
         }
 
-        // Fallback: the id was reused, so we must create a new one. Don't
-        // rewrite references blindly — report what still points at the old id.
-        $created = wp_insert_term($snapshot->fields['name'], $snapshot->taxonomy, [
-            'slug' => $snapshot->fields['slug'],
+        // Fallback: the id or slug was reused, so create via WP's API (slashing
+        // inputs because wp_insert_term() unslashes them).
+        $created = wp_insert_term(wp_slash($snapshot->fields['name']), $snapshot->taxonomy, wp_slash([
+            'slug' => $slugTaken ? '' : $snapshot->fields['slug'],
             'description' => $snapshot->fields['description'],
-            'parent' => $snapshot->fields['parent'],
-        ]);
+            'parent' => $desiredParent,
+        ]));
         if (is_wp_error($created)) {
             return $created;
         }
@@ -1081,7 +1143,20 @@ final class RestoreSnapshot
 
         $group = array_filter($snapshot->translations, fn ($id) => $id !== $snapshot->termId && get_term($id) instanceof \WP_Term);
         if ($group) {
-            pll_save_term_translations([$snapshot->language => $termId] + $group);
+            // Do not overwrite a newer translation that already claimed this language slot.
+            $slotTaken = false;
+            if (function_exists('pll_get_term_translations')) {
+                foreach ($group as $siblingId) {
+                    $existingSlot = (int) (pll_get_term_translations((int) $siblingId)[$snapshot->language] ?? 0);
+                    if ($existingSlot > 0 && $existingSlot !== $termId) {
+                        $slotTaken = true;
+                        break;
+                    }
+                }
+            }
+            if (! $slotTaken) {
+                pll_save_term_translations([$snapshot->language => $termId] + $group);
+            }
         }
     }
 
@@ -1311,6 +1386,10 @@ final class RestoreSnapshot
         // update_feed only restores meta; the form binding / active state /
         // order are separate properties that the edit could also have changed.
         if ($failed = self::restoreFeedProperties($feedId, $data)) {
+            if (! (int) $feed['is_active']) {
+                \GFAPI::update_feed_property($feedId, 'is_active', 0);
+            }
+
             return $failed;
         }
 
@@ -1355,6 +1434,9 @@ final class RestoreSnapshot
         if ($oldId && ! $wpdb->get_var($wpdb->prepare("SELECT id FROM {$table} WHERE id = %d", $oldId))
             && $wpdb->update($table, ['id' => $oldId], ['id' => $newId])) {
             $newId = $oldId;
+            if (class_exists('GFCache')) {
+                \GFCache::flush();
+            }
         }
         // phpcs:enable
 
@@ -1530,12 +1612,14 @@ final class RestoreSnapshot
         foreach ($snapshot->before as $row) {
             if ($row->id && $row->lang !== '') {
                 pll_set_post_language($row->id, $row->lang);
+            } elseif ($row->id && function_exists('pll_get_post_language') && pll_get_post_language($row->id)) {
+                wp_set_object_terms($row->id, [], 'language', false);
             }
             if (count($row->group) > 1) {
                 $group = $row->group;
                 ksort($group);
                 $groups[implode(',', $group)] = $group;
-            } elseif ($row->id) {
+            } elseif ($row->id && function_exists('PLL') && isset(PLL()->model)) {
                 // It stood alone before: take it out of the group it joined.
                 PLL()->model->post->delete_translation($row->id);
             }

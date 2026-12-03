@@ -123,6 +123,7 @@ final class CapabilityPolicy
             'gds/seo-update' => $edit,
             'gds/media-upload' => 'upload_files',
             'gds/cache-clear' => $manage,
+            'gds/strings-list' => $manage,
             'gds/strings-update' => $manage,
             'gds/activity-query' => $manage,
             'gds/redirects-manage' => $manage,

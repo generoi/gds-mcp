@@ -422,4 +422,36 @@ class ReplaceContentAbilityTest extends WP_UnitTestCase
         $this->assertWPError($result);
         $this->assertSame('missing_search', $result->get_error_code());
     }
+
+    public function test_preserves_quoted_greater_than_in_attributes_and_script_contents(): void
+    {
+        $postId = self::factory()->post->create([
+            'post_content' => '<!-- wp:html --><a title="a > old">old</a><script>var x = "old";</script><!-- /wp:html -->',
+        ]);
+
+        $result = (new ReplaceContentAbility)->execute([
+            'id' => $postId,
+            'search' => 'old',
+            'replace' => 'new',
+        ]);
+
+        $this->assertIsArray($result);
+        $this->assertSame(1, $result['replaced_count']);
+        $content = get_post($postId)->post_content;
+        $this->assertStringContainsString('<a title="a > old">new</a>', $content);
+        $this->assertStringContainsString('<script>var x = "old";</script>', $content);
+    }
+
+    public function test_multi_post_reports_success_false_when_all_posts_fail(): void
+    {
+        $result = (new ReplaceContentAbility)->execute([
+            'ids' => [999998, 999999],
+            'search' => 'old',
+            'replace' => 'new',
+        ]);
+
+        $this->assertIsArray($result);
+        $this->assertFalse($result['success']);
+        $this->assertSame(0, $result['replaced_count']);
+    }
 }
