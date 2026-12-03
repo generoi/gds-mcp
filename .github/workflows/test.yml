@@ -136,6 +136,10 @@ jobs:
               "https://downloads.wordpress.org/plugin/woocommerce.latest-stable.zip",
               "./.ci-plugins/vendor/generoi/polylang-pro"
             ],
+            "config": {
+              "WP_MEMORY_LIMIT": "512M",
+              "WP_MAX_MEMORY_LIMIT": "512M"
+            },
             "env": {
               "development": {
                 "mappings": {
