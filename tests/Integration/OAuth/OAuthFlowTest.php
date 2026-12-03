@@ -10,6 +10,7 @@ use GeneroWP\MCP\OAuth\Clients;
 use GeneroWP\MCP\OAuth\Grants;
 use GeneroWP\MCP\OAuth\Metadata;
 use GeneroWP\MCP\OAuth\ResponseException;
+use GeneroWP\MCP\OAuth\Server;
 use GeneroWP\MCP\OAuth\Token;
 use GeneroWP\MCP\Tests\TestCase;
 use WP\MCP\Core\McpAdapter;
@@ -1013,6 +1014,118 @@ class OAuthFlowTest extends TestCase
         $this->assertSame($default, Metadata::resolveResource(null));
     }
 
+    public function test_the_root_document_names_the_origin(): void
+    {
+        $default = $this->offerDefaultServer();
+
+        // RFC 9728 §3.3: the resource is the identifier the document's URL
+        // was derived from, which for the bare document is the origin.
+        foreach (['', '/'] as $suffix) {
+            $document = $this->capture(fn () => Metadata::serveProtectedResource($suffix))->data();
+            $this->assertSame(Server::origin(), $document['resource']);
+            $this->assertSame([untrailingslashit(home_url())], $document['authorization_servers']);
+        }
+
+        // The path-suffixed document, which the 401 challenge points at, still
+        // names the endpoint.
+        $document = $this->capture(fn () => Metadata::serveProtectedResource(Metadata::pathOf($default)))->data();
+        $this->assertSame($default, $document['resource']);
+    }
+
+    public function test_the_root_document_is_not_served_without_a_default_server(): void
+    {
+        // Only test-server is offered: the origin stands for nothing here.
+        $response = $this->capture(fn () => Metadata::serveProtectedResource(''));
+
+        $this->assertSame(404, $response->status);
+    }
+
+    public function test_authorizing_for_the_origin_binds_to_the_default_server(): void
+    {
+        $default = $this->offerDefaultServer();
+        $verifier = 'verifier-'.wp_generate_password(43, false);
+        $client = $this->registerClient();
+
+        $redirect = $this->authorize($client['client_id'], $this->challenge($verifier), [
+            'resource' => Server::origin(),
+        ]);
+        $code = $this->query($redirect->location())['code'];
+        $tokens = $this->exchange($client['client_id'], $code, $verifier, ['resource' => Server::origin()]);
+
+        $grants = Grants::all($this->editor);
+        $this->assertSame([$default], array_values(array_column($grants, 'resource')));
+
+        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer '.$tokens['access_token'];
+        $_SERVER['REQUEST_URI'] = Metadata::pathOf($default);
+        $this->assertSame($this->editor, BearerAuth::authenticate(false));
+
+        // …and nowhere else, the other server listed ahead of it included.
+        $_SERVER['REQUEST_URI'] = Metadata::pathOf($this->resource);
+        $this->assertFalse(BearerAuth::authenticate(false));
+    }
+
+    public function test_the_origin_is_refused_without_a_default_server(): void
+    {
+        // Not a fallback to whichever server is listed first.
+        $client = $this->registerClient();
+        $redirect = $this->authorize($client['client_id'], $this->challenge('v'), [
+            'resource' => Server::origin(),
+        ]);
+
+        $this->assertSame('invalid_target', $this->query($redirect->location())['error']);
+    }
+
+    public function test_the_origin_cannot_redeem_a_code_for_another_server(): void
+    {
+        $this->offerDefaultServer();
+        $verifier = 'verifier-'.wp_generate_password(43, false);
+        $client = $this->registerClient();
+
+        $code = $this->query($this->authorize($client['client_id'], $this->challenge($verifier))->location())['code'];
+
+        $_POST = [
+            'grant_type' => 'authorization_code',
+            'code' => $code,
+            'code_verifier' => $verifier,
+            'client_id' => $client['client_id'],
+            'redirect_uri' => self::REDIRECT_URI,
+            'resource' => Server::origin(),
+        ];
+        $response = $this->post([Token::class, 'handle']);
+
+        $this->assertSame(400, $response->status);
+        $this->assertSame('invalid_target', $response->data()['error']);
+    }
+
+    public function test_the_origin_is_not_this_site_on_a_subdirectory_install(): void
+    {
+        $this->moveSiteTo('https://example.org/blog');
+        $this->offerDefaultServer();
+
+        $this->assertNull(Metadata::resolveResource(Server::origin()));
+        $this->assertSame(404, $this->capture(fn () => Metadata::serveProtectedResource(''))->status);
+    }
+
+    public function test_a_slash_only_resource_is_refused_at_the_token_endpoint(): void
+    {
+        $verifier = 'verifier-'.wp_generate_password(43, false);
+        $client = $this->registerClient();
+        $code = $this->query($this->authorize($client['client_id'], $this->challenge($verifier))->location())['code'];
+
+        $_POST = [
+            'grant_type' => 'authorization_code',
+            'code' => $code,
+            'code_verifier' => $verifier,
+            'client_id' => $client['client_id'],
+            'redirect_uri' => self::REDIRECT_URI,
+            'resource' => '/',
+        ];
+        $response = $this->post([Token::class, 'handle']);
+
+        $this->assertSame(400, $response->status);
+        $this->assertSame('invalid_target', $response->data()['error']);
+    }
+
     public function test_authorization_server_metadata_advertises_pkce_and_registration(): void
     {
         $document = $this->capture(fn () => Metadata::serveAuthorizationServer())->data();
@@ -1085,6 +1198,23 @@ class OAuthFlowTest extends TestCase
     }
 
     /**
+     * Offer the adapter's default server behind test-server, as a site with
+     * another plugin's server listed first would.
+     */
+    private function offerDefaultServer(): string
+    {
+        Metadata::resources();
+        if (! class_exists(McpAdapter::class) || ! McpAdapter::instance()->get_server('mcp-adapter-default-server')) {
+            $this->markTestSkipped('The adapter\'s default server is not registered.');
+        }
+
+        $default = untrailingslashit(rest_url('mcp/mcp-adapter-default-server'));
+        add_filter('gds-mcp/oauth_resources', fn (array $resources): array => [...$resources, $default], 30);
+
+        return $default;
+    }
+
+    /**
      * Pretend the site lives at another URL, path and all.
      */
     private function moveSiteTo(string $home): void
@@ -1135,17 +1265,18 @@ class OAuthFlowTest extends TestCase
     }
 
     /**
+     * @param  array<string, string>  $extra
      * @return array<string, mixed>
      */
-    private function exchange(string $clientId, string $code, string $verifier): array
+    private function exchange(string $clientId, string $code, string $verifier, array $extra = []): array
     {
-        $_POST = [
+        $_POST = array_merge([
             'grant_type' => 'authorization_code',
             'code' => $code,
             'code_verifier' => $verifier,
             'client_id' => $clientId,
             'redirect_uri' => self::REDIRECT_URI,
-        ];
+        ], $extra);
 
         $response = $this->post([Token::class, 'handle']);
         $this->assertSame(200, $response->status, $response->body);
