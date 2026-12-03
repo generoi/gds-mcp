@@ -139,7 +139,8 @@ jobs:
                   "wp-content/mu-plugins/gds-mcp-e2e.php": "./tests/e2e/mu-plugin.php"
                 },
                 "config": {
-                  "GDS_MCP_OAUTH": true
+                  "GDS_MCP_OAUTH": true,
+                  "WP_DEBUG_DISPLAY": false
                 }
               }
             }
