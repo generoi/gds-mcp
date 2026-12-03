@@ -175,7 +175,7 @@ trait RestDelegation
      */
     protected static function getRestListOutputSchema(string $route, array $extra = []): array
     {
-        $server = rest_get_server();
+        $server = self::restServerForSchema();
         $routes = $server->get_routes();
         $routeArgs = $routes[$route] ?? null;
 
@@ -234,7 +234,7 @@ trait RestDelegation
             }
         }
 
-        $server = rest_get_server();
+        $server = self::restServerForSchema();
         $routes = $server->get_routes();
         $routeArgs = $routes[$route] ?? null;
 
@@ -308,7 +308,7 @@ trait RestDelegation
      */
     protected static function getRestItemOutputSchema(string $route): array
     {
-        $server = rest_get_server();
+        $server = self::restServerForSchema();
         $routes = $server->get_routes();
         $routeArgs = $routes[$route] ?? null;
 
@@ -330,5 +330,34 @@ trait RestDelegation
         }
 
         return ['type' => 'object', 'additionalProperties' => true];
+    }
+
+    /**
+     * Boot the WP REST server for schema introspection without letting
+     * McpAdapter::init() run mid-`wp_abilities_api_init` (before remaining
+     * abilities and MCP resources finish registering).
+     */
+    private static function restServerForSchema(): \WP_REST_Server
+    {
+        $deferredMcpInit = null;
+        $adapterClass = '\\WP\\MCP\\Core\\McpAdapter';
+        if (doing_action('wp_abilities_api_init') && ! did_action('rest_api_init') && class_exists($adapterClass)) {
+            $callback = [$adapterClass::instance(), 'init'];
+            $priority = has_action('rest_api_init', $callback);
+            if ($priority !== false) {
+                remove_action('rest_api_init', $callback, (int) $priority);
+                $deferredMcpInit = [$callback, (int) $priority];
+            }
+        }
+
+        $server = rest_get_server();
+
+        if ($deferredMcpInit !== null) {
+            [$callback, $priority] = $deferredMcpInit;
+            add_action('rest_api_init', $callback, $priority);
+            add_action('wp_abilities_api_init', $callback, 999);
+        }
+
+        return $server;
     }
 }
