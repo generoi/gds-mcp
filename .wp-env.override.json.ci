@@ -1,7 +1,13 @@
 {
   "plugins": [
     "https://downloads.wordpress.org/plugin/mcp-adapter.zip",
-    "."
+    ".",
+    "https://downloads.wordpress.org/plugin/polylang.latest-stable.zip",
+    "https://downloads.wordpress.org/plugin/wordpress-seo.latest-stable.zip",
+    "https://downloads.wordpress.org/plugin/safe-redirect-manager.latest-stable.zip",
+    "https://downloads.wordpress.org/plugin/redirection.latest-stable.zip",
+    "https://downloads.wordpress.org/plugin/stream.latest-stable.zip",
+    "https://downloads.wordpress.org/plugin/advanced-custom-fields.latest-stable.zip"
   ],
   "env": {
     "development": {

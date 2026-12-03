@@ -24,11 +24,9 @@ export function wpEvalJson<T>(php: string): T {
 
 export function hasPlugin(slug: string): boolean {
   return wpEvalJson<boolean>(`
-    if (! function_exists('is_plugin_active')) {
-      require_once ABSPATH . 'wp-admin/includes/plugin.php';
-    }
     foreach (get_option('active_plugins', []) as $file) {
-      if (str_starts_with($file, ${JSON.stringify(slug + '/')})) {
+      if (str_starts_with($file, ${JSON.stringify(slug + '/')})
+        || str_starts_with($file, ${JSON.stringify(slug + '.latest-stable/')})) {
         return true;
       }
     }

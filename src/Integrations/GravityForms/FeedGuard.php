@@ -261,7 +261,13 @@ final class FeedGuard
                 }
             }
             if ($queryChanged) {
-                $query = http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+                // Keep literal MASK characters unencoded so callers see `********`
+                // and mergeMeta() detects masked URLs sent back unchanged.
+                $query = str_replace(
+                    rawurlencode(self::MASK),
+                    self::MASK,
+                    http_build_query($params, '', '&', PHP_QUERY_RFC3986)
+                );
                 $changed = true;
             }
         }

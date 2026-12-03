@@ -25,30 +25,32 @@ test('Gravity Forms + Webhooks end-to-end through live MCP with secret masking',
   });
   expect(formRes.status).toBe(200);
   const form = extractToolPayload(formRes.json);
-  expect(typeof form.id).toBe('number');
+  const formId = Number(form.id);
+  expect(formId).toBeGreaterThan(0);
 
   const feedRes = await mcp.callTool('gds/feeds-create', {
-    form_id: form.id,
+    form_id: formId,
     addon_slug: 'gravityformswebhooks',
     meta: {
       feedName: 'E2E Webhook',
-      requestURL: 'https://example.com/hook?api_key=supersecret123&mode=live',
+      requestURL: 'https://93.184.216.34/hook?api_key=supersecret123&mode=live',
       requestMethod: 'POST',
       requestHeaders: [{ key: 'Authorization', value: 'Bearer e2e-top-secret' }],
     },
   });
   expect(feedRes.status).toBe(200);
   const createdFeed = extractToolPayload(feedRes.json);
-  expect(typeof createdFeed.id).toBe('number');
+  const feedId = Number(createdFeed.id);
+  expect(feedId).toBeGreaterThan(0);
 
-  const readRes = await mcp.callTool('gds/feeds-read', { id: createdFeed.id });
+  const readRes = await mcp.callTool('gds/feeds-read', { id: feedId });
   expect(readRes.status).toBe(200);
   const readText = JSON.stringify(readRes.json);
   expect(readText).not.toContain('supersecret123');
   expect(readText).not.toContain('e2e-top-secret');
   expect(readText).toContain('********');
 
-  const delRes = await mcp.callTool('gds/feeds-delete', { id: createdFeed.id });
+  const delRes = await mcp.callTool('gds/feeds-delete', { id: feedId });
   expect(delRes.status).toBe(200);
 });
 
@@ -97,10 +99,11 @@ test('Polylang post translation and audit end-to-end through live MCP', async ({
   const auditRes = await mcp.callTool('gds/translations-audit', { post_type: 'post' });
   expect(auditRes.status).toBe(200);
   const audit = extractToolPayload(auditRes.json);
-  expect(Number(audit.fully_translated ?? 0)).toBeGreaterThanOrEqual(1);
+  const summary = (audit.summary ?? {}) as { fully_translated?: number };
+  expect(Number(summary.fully_translated ?? 0)).toBeGreaterThanOrEqual(1);
 });
 
-test('ACF fields discovery succeeds through live MCP', async ({ page, request }) => {
+test('ACF fields resource discovery succeeds through live MCP', async ({ page, request }) => {
   const acfActive = hasPlugin('advanced-custom-fields-pro') || hasPlugin('advanced-custom-fields');
   if (!acfActive) {
     if (expectCommercial) {
@@ -112,8 +115,15 @@ test('ACF fields discovery succeeds through live MCP', async ({ page, request })
   const oauth = await authorizeViaBrowser(page, request, 'ACF E2E Client');
   const mcp = await openMcpSession(request, oauth.resource, oauth.accessToken);
 
-  const res = await mcp.callTool('gds/acf-fields');
-  expect(res.status).toBe(200);
-  const payload = extractToolPayload(res.json);
-  expect(Array.isArray(payload.field_groups)).toBe(true);
+  const listRes = await mcp.rpc('resources/list');
+  expect(listRes.status).toBe(200);
+  const resources = ((listRes.json.result as { resources?: Array<{ uri: string }> })?.resources ?? []);
+  expect(resources.map((r) => r.uri)).toContain('acf://fields');
+
+  const readRes = await mcp.rpc('resources/read', { uri: 'acf://fields' });
+  expect(readRes.status).toBe(200);
+  const contents = ((readRes.json.result as { contents?: Array<{ text?: string }> })?.contents ?? []);
+  expect(contents.length).toBeGreaterThan(0);
+  const parsed = JSON.parse(contents[0].text ?? '{}') as { field_groups?: unknown };
+  expect(Array.isArray(parsed.field_groups)).toBe(true);
 });

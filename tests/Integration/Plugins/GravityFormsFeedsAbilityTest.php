@@ -186,6 +186,7 @@ class GravityFormsFeedsAbilityTest extends AbilityTestCase
         $this->assertSame(FeedsAbility::MASK, $created['meta']['requestHeaders'][0]['value']);
         $this->assertSame(FeedsAbility::MASK, $created['meta']['requestHeaders'][1]['value']);
         $this->assertSame('application/json', $created['meta']['requestHeaders'][2]['value']);
+        $this->assertSame('https://93.184.216.34/hook?token='.FeedsAbility::MASK.'&keep=1', $created['meta']['requestURL']);
         $this->assertContains('requestHeaders', $created['masked']);
         $this->assertContains('requestURL', $created['masked']);
 
@@ -194,7 +195,14 @@ class GravityFormsFeedsAbilityTest extends AbilityTestCase
             'id' => $id,
             'meta' => ['feedName' => 'Renamed'] + $created['meta'],
         ]);
-        $this->assertStringNotContainsString('header-secret', (string) wp_json_encode($updated));
+        // _undo holds the pre-update restore snapshot (peeled off by gds-assistant
+        // before the LLM sees it, and omitted for remote MCP clients).
+        $visible = array_diff_key($updated, ['_undo' => true]);
+        $this->assertStringNotContainsString('header-secret', (string) wp_json_encode($visible));
+        $this->assertStringNotContainsString('custom-secret', (string) wp_json_encode($visible));
+        $this->assertStringNotContainsString('url-secret', (string) wp_json_encode($visible));
+        $this->assertContains('requestHeaders', $visible['masked']);
+        $this->assertContains('requestURL', $visible['masked']);
         $stored = \GFAPI::get_feed($id);
         $this->assertSame('Bearer header-secret', $stored['meta']['requestHeaders'][0]['value']);
         $this->assertSame('custom-secret', $stored['meta']['requestHeaders'][1]['value']);

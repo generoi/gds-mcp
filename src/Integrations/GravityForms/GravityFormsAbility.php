@@ -398,8 +398,8 @@ final class GravityFormsAbility
             if (isset($confirmation['url']) && is_string($confirmation['url'])) {
                 $url = ltrim($confirmation['url'], "\x00..\x20");
                 $scheme = strtolower((string) wp_parse_url($url, PHP_URL_SCHEME));
-                $isPureMergeTag = preg_match('/^\{[^{}]+\}$/', $url) === 1;
-                if ($url !== '' && ! in_array($scheme, ['http', 'https'], true) && ! $isPureMergeTag) {
+                $isMergeTagUrl = preg_match('/^\{[^{}]+\}(?:[\/?#].*)?$/', $url) === 1;
+                if ($url !== '' && ! in_array($scheme, ['http', 'https'], true) && ! $isMergeTagUrl) {
                     $confirmation['url'] = '';
                 } else {
                     $confirmation['url'] = $url;

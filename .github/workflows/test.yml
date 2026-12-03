@@ -108,8 +108,9 @@ jobs:
 
           composer --working-dir=.ci-plugins install --no-interaction --prefer-dist --no-scripts
 
-      # Mount our plugin, mcp-adapter, the E2E mu-plugin, and (when available)
-      # the commercial plugins downloaded from Genero's private Packagist.
+      # Mount our plugin, mcp-adapter, the E2E mu-plugin, the free wordpress.org
+      # integration plugins, and (when available) the commercial plugins
+      # downloaded from Genero's private Packagist.
       - name: Configure wp-env for CI
         env:
           COMMERCIAL: ${{ steps.commercial.outputs.enabled }}
@@ -124,7 +125,11 @@ jobs:
               "./.ci-plugins/vendor/generoi/gravityforms",
               "./.ci-plugins/vendor/generoi/gravityformswebhooks",
               "./.ci-plugins/vendor/generoi/polylang-pro",
-              "./.ci-plugins/vendor/generoi/advanced-custom-fields-pro"
+              "./.ci-plugins/vendor/generoi/advanced-custom-fields-pro",
+              "https://downloads.wordpress.org/plugin/wordpress-seo.latest-stable.zip",
+              "https://downloads.wordpress.org/plugin/safe-redirect-manager.latest-stable.zip",
+              "https://downloads.wordpress.org/plugin/redirection.latest-stable.zip",
+              "https://downloads.wordpress.org/plugin/stream.latest-stable.zip"
             ],
             "env": {
               "development": {
@@ -145,25 +150,12 @@ jobs:
       - name: Start wp-env
         run: pnpm run env:start
 
-      # Install free integration plugins from wordpress.org into BOTH the test
-      # container (PHPUnit) and the development container (Playwright E2E).
-      # Skip free polylang / ACF when the Pro versions are already mounted.
-      - name: Install free integration plugins
-        env:
-          COMMERCIAL: ${{ steps.commercial.outputs.enabled }}
+      - name: Configure permalinks and verify mounted plugins
         run: |
           set -euo pipefail
-          PLUGINS=(wordpress-seo safe-redirect-manager redirection stream)
-          if [ "$COMMERCIAL" != "true" ]; then
-            PLUGINS+=(polylang advanced-custom-fields)
-          fi
-
-          pnpm exec wp-env run tests-cli wp plugin install "${PLUGINS[@]}" --activate
-          pnpm exec wp-env run tests-cli wp plugin activate gds-mcp
-
-          pnpm exec wp-env run cli wp plugin install "${PLUGINS[@]}" --activate
-          pnpm exec wp-env run cli wp plugin activate gds-mcp
           pnpm exec wp-env run cli wp rewrite structure '/%postname%/' --hard
+          pnpm exec wp-env run tests-cli wp eval 'echo "tests-cli active:\n" . implode("\n", get_option("active_plugins", [])) . "\n";'
+          pnpm exec wp-env run cli wp eval 'echo "cli active:\n" . implode("\n", get_option("active_plugins", [])) . "\n";'
 
       - name: Run PHPUnit
         run: pnpm run test:php

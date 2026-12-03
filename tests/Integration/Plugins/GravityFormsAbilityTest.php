@@ -215,6 +215,7 @@ class GravityFormsAbilityTest extends AbilityTestCase
                 ['name' => 'Hidden', 'type' => 'redirect', 'url' => "\x01javascript:alert(1)"],
                 ['name' => 'Fine', 'type' => 'redirect', 'url' => 'https://example.com/thanks'],
                 ['name' => 'Tag', 'type' => 'redirect', 'url' => '{embed_url}?sent=1'],
+                ['name' => 'TagScheme', 'type' => 'redirect', 'url' => '{:999}javascript:alert(1)'],
                 // GF would redirect to http:///thanks.
                 ['name' => 'Path', 'type' => 'redirect', 'url' => '/thanks'],
             ],
@@ -229,6 +230,7 @@ class GravityFormsAbilityTest extends AbilityTestCase
         $this->assertSame('', $urls['Hidden']);
         $this->assertSame('https://example.com/thanks', $urls['Fine']);
         $this->assertSame('{embed_url}?sent=1', $urls['Tag']);
+        $this->assertSame('', $urls['TagScheme']);
         $this->assertSame('', $urls['Path']);
     }
 
