@@ -53,22 +53,27 @@ tests_add_filter('mcp_adapter_create_default_server', '__return_true', 99);
 tests_add_filter('muplugins_loaded', function () {
     $pluginsDir = dirname(__DIR__, 2);
 
+    // Each entry is either a single plugin or a Pro-over-Free fallback list
+    // (only the first installed variant is loaded so Pro and Free never collide).
     $integrations = [
-        'polylang-pro/polylang.php',
-        'polylang/polylang.php',
+        ['polylang-pro/polylang.php', 'polylang/polylang.php'],
         'wordpress-seo/wp-seo.php',
         'safe-redirect-manager/safe-redirect-manager.php',
         'redirection/redirection.php',
         'stream/stream.php',
-        'advanced-custom-fields-pro/acf.php',
-        'advanced-custom-fields/acf.php',
+        ['advanced-custom-fields-pro/acf.php', 'advanced-custom-fields/acf.php'],
         'gravityforms/gravityforms.php',
+        'gravityformswebhooks/webhooks.php',
     ];
 
-    foreach ($integrations as $plugin) {
-        $path = gds_mcp_plugin_file($plugin);
-        if ($path !== null) {
-            require_once $path;
+    foreach ($integrations as $candidates) {
+        foreach ((array) $candidates as $plugin) {
+            $path = gds_mcp_plugin_file($plugin);
+            if ($path !== null) {
+                require_once $path;
+
+                break;
+            }
         }
     }
 

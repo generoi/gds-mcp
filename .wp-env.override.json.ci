@@ -2,5 +2,15 @@
   "plugins": [
     "https://downloads.wordpress.org/plugin/mcp-adapter.zip",
     "."
-  ]
+  ],
+  "env": {
+    "development": {
+      "mappings": {
+        "wp-content/mu-plugins/gds-mcp-e2e.php": "./tests/e2e/mu-plugin.php"
+      },
+      "config": {
+        "GDS_MCP_OAUTH": true
+      }
+    }
+  }
 }
