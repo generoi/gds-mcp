@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   PHP_VERSION: "8.3"
   NODE_VERSION: "22"
@@ -14,56 +17,171 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ env.PHP_VERSION }}
+          coverage: none
 
-      - run: composer install --no-interaction
+      - run: composer install --no-interaction --prefer-dist
 
       - run: composer lint
 
       - run: composer stan
 
   test:
-    name: PHPUnit
+    name: PHPUnit & E2E
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
 
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ env.PHP_VERSION }}
+          coverage: none
 
       - name: Install Composer dependencies
-        run: composer install --no-interaction
+        run: composer install --no-interaction --prefer-dist
 
-      # In CI, use a minimal .wp-env.override.json that mounts our plugin and,
-      # ahead of it, the MCP adapter (wp-env activates mounted plugins in
-      # order). Other free plugins are installed via WP-CLI after wp-env starts.
-      # Commercial plugins (polylang-pro, gravityforms) are not available in CI;
-      # their tests skip gracefully.
+      - name: Install Node dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Authenticate against Genero's private Packagist when the org secret is
+      # available (push & internal PRs). External forks gracefully fall back to
+      # the free wordpress.org plugin set. (GitHub Actions disallows `secrets.*`
+      # in step `if:` directly, so probe via `env:` first.)
+      - name: Check Genero Packagist credentials
+        id: commercial
+        env:
+          COMPOSER_BOT_PRIVATE_KEY: ${{ secrets.COMPOSER_BOT_PRIVATE_KEY }}
+        run: |
+          if [ -n "$COMPOSER_BOT_PRIVATE_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Commercial plugins skipped::COMPOSER_BOT_PRIVATE_KEY is not available on this run; testing against free wordpress.org plugins only."
+          fi
+
+      - name: Configure Composer auth for Genero Packagist
+        if: steps.commercial.outputs.enabled == 'true'
+        uses: generoi/github-actions/composer-auth@v2
+        with:
+          composer_bot_private_key: ${{ secrets.COMPOSER_BOT_PRIVATE_KEY }}
+
+      - name: Install commercial plugins from Genero Packagist
+        if: steps.commercial.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p .ci-plugins
+          cat > .ci-plugins/composer.json <<'JSON'
+          {
+            "repositories": [
+              {
+                "type": "composer",
+                "url": "https://generoi.github.io/packagist/",
+                "only": ["generoi/*"]
+              }
+            ],
+            "require": {
+              "generoi/gravityforms": "*",
+              "generoi/gravityformswebhooks": "*",
+              "generoi/gravityformsactivecampaign": "*",
+              "generoi/polylang-pro": "*",
+              "generoi/advanced-custom-fields-pro": "*"
+            },
+            "config": {
+              "allow-plugins": false
+            }
+          }
+          JSON
+
+          composer --working-dir=.ci-plugins install --no-interaction --prefer-dist --no-scripts
+
+      # Mount our plugin, mcp-adapter, the E2E mu-plugin, the free wordpress.org
+      # integration plugins, and (when available) the commercial plugins
+      # downloaded from Genero's private Packagist.
+      # Keep polylang-pro last: once active, Polylang Pro causes subsequent
+      # `wp plugin` commands in wp-env's activation loop to exit early.
       - name: Configure wp-env for CI
-        run: cp .wp-env.override.json.ci .wp-env.override.json
+        env:
+          COMMERCIAL: ${{ steps.commercial.outputs.enabled }}
+        run: |
+          set -euo pipefail
+          if [ "$COMMERCIAL" = "true" ]; then
+            cat > .wp-env.override.json <<'JSON'
+          {
+            "plugins": [
+              "https://downloads.wordpress.org/plugin/mcp-adapter.zip",
+              ".",
+              "./.ci-plugins/vendor/generoi/gravityforms",
+              "./.ci-plugins/vendor/generoi/gravityformswebhooks",
+              "./.ci-plugins/vendor/generoi/gravityformsactivecampaign",
+              "./.ci-plugins/vendor/generoi/advanced-custom-fields-pro",
+              "https://downloads.wordpress.org/plugin/wordpress-seo.latest-stable.zip",
+              "https://downloads.wordpress.org/plugin/safe-redirect-manager.latest-stable.zip",
+              "https://downloads.wordpress.org/plugin/redirection.latest-stable.zip",
+              "https://downloads.wordpress.org/plugin/stream.latest-stable.zip",
+              "https://downloads.wordpress.org/plugin/woocommerce.latest-stable.zip",
+              "./.ci-plugins/vendor/generoi/polylang-pro"
+            ],
+            "config": {
+              "WP_MEMORY_LIMIT": "512M",
+              "WP_MAX_MEMORY_LIMIT": "512M"
+            },
+            "env": {
+              "development": {
+                "mappings": {
+                  "wp-content/mu-plugins/gds-mcp-e2e.php": "./tests/e2e/mu-plugin.php"
+                },
+                "config": {
+                  "GDS_MCP_OAUTH": true,
+                  "WP_DEBUG_DISPLAY": false
+                }
+              }
+            }
+          }
+          JSON
+          else
+            cp .wp-env.override.json.ci .wp-env.override.json
+          fi
 
       - name: Start wp-env
-        run: npx @wordpress/env start
+        run: pnpm run env:start
 
-      # Install free plugins from wordpress.org.
-      - name: Install integration plugins
+      - name: Configure permalinks and verify mounted plugins
+        env:
+          COMMERCIAL: ${{ steps.commercial.outputs.enabled }}
         run: |
-          npx @wordpress/env run tests-cli wp plugin install \
-            polylang wordpress-seo safe-redirect-manager redirection stream advanced-custom-fields \
-            --activate
-
-      - name: Activate gds-mcp
-        run: npx @wordpress/env run tests-cli wp plugin activate gds-mcp
+          set -euo pipefail
+          if [ "$COMMERCIAL" = "true" ]; then
+            pnpm exec wp-env run cli wp plugin activate polylang-pro --skip-plugins
+          fi
+          pnpm exec wp-env run cli wp rewrite structure '/%postname%/' --hard
+          ACTIVE=$(pnpm exec wp-env run cli wp eval 'echo implode("\n", get_option("active_plugins", []));')
+          echo "cli active plugins:"
+          echo "$ACTIVE"
+          if [ "$COMMERCIAL" = "true" ]; then
+            for slug in gravityforms gravityformswebhooks gravityformsactivecampaign advanced-custom-fields-pro polylang-pro wordpress-seo woocommerce; do
+              echo "$ACTIVE" | grep -q "^${slug}" || { echo "::error::Expected plugin ${slug} to be active on cli"; exit 1; }
+            done
+          fi
 
       - name: Run PHPUnit
-        run: npx @wordpress/env run tests-cli --env-cwd=wp-content/plugins/gds-mcp vendor/bin/phpunit
+        run: pnpm run test:php
+
+      - name: Run Playwright E2E tests
+        env:
+          EXPECT_COMMERCIAL_PLUGINS: ${{ steps.commercial.outputs.enabled }}
+        run: pnpm run test:e2e

@@ -53,28 +53,34 @@ tests_add_filter('mcp_adapter_create_default_server', '__return_true', 99);
 tests_add_filter('muplugins_loaded', function () {
     $pluginsDir = dirname(__DIR__, 2);
 
+    // Each entry is either a single plugin or a Pro-over-Free fallback list
+    // (only the first installed variant is loaded so Pro and Free never collide).
     $integrations = [
-        'polylang-pro/polylang.php',
-        'polylang/polylang.php',
+        ['polylang-pro/polylang.php', 'polylang/polylang.php'],
         'wordpress-seo/wp-seo.php',
         'safe-redirect-manager/safe-redirect-manager.php',
         'redirection/redirection.php',
         'stream/stream.php',
-        'advanced-custom-fields-pro/acf.php',
-        'advanced-custom-fields/acf.php',
+        ['advanced-custom-fields-pro/acf.php', 'advanced-custom-fields/acf.php'],
         'gravityforms/gravityforms.php',
+        'gravityformswebhooks/webhooks.php',
+        'gravityformsactivecampaign/activecampaign.php',
+        'woocommerce/woocommerce.php',
     ];
 
-    foreach ($integrations as $plugin) {
-        $path = gds_mcp_plugin_file($plugin);
-        if ($path !== null) {
-            require_once $path;
+    foreach ($integrations as $candidates) {
+        foreach ((array) $candidates as $plugin) {
+            $path = gds_mcp_plugin_file($plugin);
+            if ($path !== null) {
+                require_once $path;
+
+                break;
+            }
         }
     }
 
-    require dirname(__DIR__).'/gds-mcp.php';
-
-    // Load MCP adapter if available (needed for protocol-level tests).
+    // Load MCP adapter before gds-mcp so McpAdapter hooks wp_abilities_api_init
+    // before any abilities registry call happens.
     $mcpAdapterPaths = [
         dirname(__DIR__).'/vendor/wordpress/mcp-adapter/mcp-adapter.php',
         dirname(__DIR__, 5).'/vendor/wordpress/mcp-adapter/mcp-adapter.php',
@@ -90,8 +96,16 @@ tests_add_filter('muplugins_loaded', function () {
         }
     }
 
-    // gds-mcp bootstraps the adapter itself when wordpress/mcp-adapter is present.
+    require dirname(__DIR__).'/gds-mcp.php';
 });
+
+// Ensure Abilities API initializes before McpAdapter creates its default server
+// on rest_api_init (priority 15).
+tests_add_filter('rest_api_init', function () {
+    if (function_exists('wp_get_abilities') && ! did_action('wp_abilities_api_init')) {
+        wp_get_abilities();
+    }
+}, 1);
 
 // Start up the WP testing environment.
 require getenv('WP_PHPUNIT__DIR').'/includes/bootstrap.php';
@@ -170,11 +184,22 @@ if (class_exists('Red_Item')) {
     }
 }
 
-// Create Stream DB tables if the plugin is loaded.
+// Create Stream DB tables if the plugin is loaded. Passing the current version
+// makes Stream think tables already exist and skip creation, so pass null when
+// the table is missing.
 if (function_exists('wp_stream_get_instance')) {
+    global $wpdb;
     $stream = wp_stream_get_instance();
-    if (isset($stream->install) && method_exists($stream->install, 'install')) {
-        $stream->install->install($stream->get_version());
+    $streamTable = $wpdb->prefix.'stream';
+    if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $streamTable)) !== $streamTable
+        && isset($stream->install)) {
+        if (method_exists($stream->install, 'install')) {
+            $stream->install->install(null);
+        }
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $streamTable)) !== $streamTable
+            && method_exists($stream->install, 'create_tables')) {
+            $stream->install->create_tables();
+        }
     }
 }
 

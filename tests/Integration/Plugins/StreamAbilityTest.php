@@ -47,4 +47,24 @@ class StreamAbilityTest extends AbilityTestCase
 
         $this->assertArrayHasKey('entries', $result);
     }
+
+    public function test_query_returns_logged_post_creation_event(): void
+    {
+        $title = 'Stream Audited Post '.uniqid();
+        $postId = self::factory()->post->create([
+            'post_title' => $title,
+            'post_status' => 'publish',
+        ]);
+
+        $result = $this->assertAbilitySuccess('gds/activity-query', [
+            'connector' => 'posts',
+            'search' => $title,
+            'per_page' => 10,
+        ]);
+
+        $this->assertGreaterThanOrEqual(1, (int) $result['total'], 'Stream should have recorded the created post.');
+        $summaries = array_column($result['entries'], 'summary');
+        $this->assertNotEmpty(array_filter($summaries, fn ($s) => str_contains((string) $s, $title)));
+        wp_delete_post($postId, true);
+    }
 }

@@ -68,6 +68,15 @@ final class Server
 
         add_action('parse_request', [self::class, 'route'], 5);
 
+        // OAuth endpoints live outside /wp-json/, so WordPress's REST JSON
+        // error suppression does not run for them. Turn off display_errors on
+        // matched OAuth paths so third-party plugin notices on `init` cannot
+        // corrupt JSON discovery/token responses on sites with WP_DEBUG_DISPLAY.
+        if (self::match(self::requestPath()) !== null) {
+            // phpcs:ignore WordPress.PHP.IniSet.display_errors_Disallowed
+            @ini_set('display_errors', '0');
+        }
+
         BearerAuth::register();
         Admin::register();
 

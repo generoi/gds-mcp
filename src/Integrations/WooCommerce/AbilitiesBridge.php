@@ -97,9 +97,12 @@ final class AbilitiesBridge
         // An API-key request on /woocommerce/mcp is scoped by the key's
         // read/write permission; never widen that. Both callbacks sit at
         // priority 10, so which runs last depends on load order — don't rely
-        // on WC's running after this one.
+        // on WC's running after this one. Skip on WC 11.3+, where the legacy
+        // transport stub triggers wc_doing_it_wrong().
         $transport = '\\Automattic\\WooCommerce\\Internal\\MCP\\Transport\\WooCommerceRestTransport';
-        if (class_exists($transport) && $transport::get_current_user_permissions() !== null) {
+        if (! class_exists('\\Automattic\\WooCommerce\\Internal\\MCP\\McpEndpointRemoval')
+            && class_exists($transport)
+            && $transport::get_current_user_permissions() !== null) {
             return $allowed;
         }
 

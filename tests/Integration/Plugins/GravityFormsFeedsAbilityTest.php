@@ -186,6 +186,7 @@ class GravityFormsFeedsAbilityTest extends AbilityTestCase
         $this->assertSame(FeedsAbility::MASK, $created['meta']['requestHeaders'][0]['value']);
         $this->assertSame(FeedsAbility::MASK, $created['meta']['requestHeaders'][1]['value']);
         $this->assertSame('application/json', $created['meta']['requestHeaders'][2]['value']);
+        $this->assertSame('https://93.184.216.34/hook?token='.FeedsAbility::MASK.'&keep=1', $created['meta']['requestURL']);
         $this->assertContains('requestHeaders', $created['masked']);
         $this->assertContains('requestURL', $created['masked']);
 
@@ -194,7 +195,14 @@ class GravityFormsFeedsAbilityTest extends AbilityTestCase
             'id' => $id,
             'meta' => ['feedName' => 'Renamed'] + $created['meta'],
         ]);
-        $this->assertStringNotContainsString('header-secret', (string) wp_json_encode($updated));
+        // _undo holds the pre-update restore snapshot (peeled off by gds-assistant
+        // before the LLM sees it, and omitted for remote MCP clients).
+        $visible = array_diff_key($updated, ['_undo' => true]);
+        $this->assertStringNotContainsString('header-secret', (string) wp_json_encode($visible));
+        $this->assertStringNotContainsString('custom-secret', (string) wp_json_encode($visible));
+        $this->assertStringNotContainsString('url-secret', (string) wp_json_encode($visible));
+        $this->assertContains('requestHeaders', $visible['masked']);
+        $this->assertContains('requestURL', $visible['masked']);
         $stored = \GFAPI::get_feed($id);
         $this->assertSame('Bearer header-secret', $stored['meta']['requestHeaders'][0]['value']);
         $this->assertSame('custom-secret', $stored['meta']['requestHeaders'][1]['value']);
@@ -222,6 +230,65 @@ class GravityFormsFeedsAbilityTest extends AbilityTestCase
             'addon_slug' => 'gravityformswebhooks',
             'meta' => ['requestURL' => 'https://169.254.169.254/latest/meta-data/'],
         ], 'ssrf_blocked');
+
+        // Same guards must apply on update and duplicate, not only create.
+        $created = $this->assertAbilitySuccess('gds/feeds-create', [
+            'form_id' => $formId,
+            'addon_slug' => 'gravityformswebhooks',
+            'meta' => ['feedName' => 'Valid Hook', 'requestURL' => 'https://93.184.216.34/hook'],
+        ]);
+        $feedId = $this->trackFeed((int) $created['id']);
+
+        $this->assertAbilityError('gds/feeds-update', [
+            'id' => $feedId,
+            'meta' => ['requestURL' => 'http://93.184.216.34/insecure'],
+        ], 'invalid_webhook_url');
+
+        $this->assertAbilityError('gds/feeds-update', [
+            'id' => $feedId,
+            'meta' => ['requestURL' => 'https://127.0.0.1/internal'],
+        ], 'ssrf_blocked');
+
+        // A pre-existing feed pointing at a private address cannot be duplicated via MCP.
+        $unsafeId = $this->trackFeed((int) \GFAPI::add_feed($formId, [
+            'feedName' => 'Internal Hook',
+            'requestURL' => 'https://169.254.169.254/latest/meta-data/',
+        ], 'gravityformswebhooks'));
+
+        $this->assertAbilityError('gds/feeds-duplicate', [
+            'id' => $unsafeId,
+            'target_form_ids' => [$this->createForm()],
+        ], 'ssrf_blocked');
+    }
+
+    public function test_real_activecampaign_feed_round_trip(): void
+    {
+        if (! class_exists('GFActiveCampaign')) {
+            $this->markTestSkipped('Gravity Forms ActiveCampaign add-on is not active.');
+        }
+
+        $formId = $this->createForm();
+        $created = $this->assertAbilitySuccess('gds/feeds-create', [
+            'form_id' => $formId,
+            'addon_slug' => 'gravityformsactivecampaign',
+            'meta' => [
+                'feedName' => 'Newsletter Sync',
+                'list' => '1',
+                'tags' => 'website',
+            ],
+        ]);
+        $id = $this->trackFeed((int) $created['id']);
+
+        $read = $this->assertAbilitySuccess('gds/feeds-read', ['id' => $id]);
+        $this->assertSame('gravityformsactivecampaign', $read['addon_slug']);
+        $this->assertSame('Newsletter Sync', $read['meta']['feedName']);
+
+        $updated = $this->assertAbilitySuccess('gds/feeds-update', [
+            'id' => $id,
+            'meta' => ['tags' => 'website,vip'],
+        ]);
+        $this->assertSame('website,vip', $updated['meta']['tags']);
+        $this->assertSame('Newsletter Sync', $updated['meta']['feedName']);
     }
 
     public function test_undo_snapshots_keep_encrypted_settings_encrypted(): void

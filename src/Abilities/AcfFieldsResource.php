@@ -149,14 +149,14 @@ final class AcfFieldsResource
 
         // Layouts for flexible content.
         if (! empty($field['layouts'])) {
-            $item['layouts'] = array_map(function ($layout) {
+            $item['layouts'] = array_values(array_map(function ($layout) {
                 return [
                     'key' => $layout['key'],
                     'name' => $layout['name'],
                     'label' => $layout['label'],
                     'sub_fields' => array_map([self::class, 'formatField'], $layout['sub_fields'] ?? []),
                 ];
-            }, $field['layouts']);
+            }, $field['layouts']));
         }
 
         return $item;

@@ -1,6 +1,28 @@
 {
   "plugins": [
     "https://downloads.wordpress.org/plugin/mcp-adapter.zip",
-    "."
-  ]
+    ".",
+    "https://downloads.wordpress.org/plugin/wordpress-seo.latest-stable.zip",
+    "https://downloads.wordpress.org/plugin/safe-redirect-manager.latest-stable.zip",
+    "https://downloads.wordpress.org/plugin/redirection.latest-stable.zip",
+    "https://downloads.wordpress.org/plugin/stream.latest-stable.zip",
+    "https://downloads.wordpress.org/plugin/advanced-custom-fields.latest-stable.zip",
+    "https://downloads.wordpress.org/plugin/woocommerce.latest-stable.zip",
+    "https://downloads.wordpress.org/plugin/polylang.latest-stable.zip"
+  ],
+  "config": {
+    "WP_MEMORY_LIMIT": "512M",
+    "WP_MAX_MEMORY_LIMIT": "512M"
+  },
+  "env": {
+    "development": {
+      "mappings": {
+        "wp-content/mu-plugins/gds-mcp-e2e.php": "./tests/e2e/mu-plugin.php"
+      },
+      "config": {
+        "GDS_MCP_OAUTH": true,
+        "WP_DEBUG_DISPLAY": false
+      }
+    }
+  }
 }

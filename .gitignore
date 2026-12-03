@@ -3,3 +3,7 @@ node_modules/
 composer.lock
 .phpunit.result.cache
 tests/wp-tests-config.php
+.ci-plugins/
+.wp-env.override.json
+playwright-report/
+test-results/

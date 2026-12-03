@@ -26,6 +26,9 @@ class McpProtocolTest extends AbilityTestCase
 
     private string $sessionId;
 
+    /** Whether the server exposes abilities via mcp-adapter's 3 meta-tools. */
+    private bool $usesMetaTools = false;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -46,7 +49,7 @@ class McpProtocolTest extends AbilityTestCase
             $this->markTestSkipped('No MCP servers registered.');
         }
 
-        $server = reset($servers);
+        $server = McpAdapter::instance()->get_server('mcp-adapter-default-server') ?: reset($servers);
         $this->route = '/'.$server->get_server_route_namespace().'/'.$server->get_server_route();
 
         $init = $this->post([
@@ -62,10 +65,13 @@ class McpProtocolTest extends AbilityTestCase
         $this->sessionId = (string) ($init->get_headers()['Mcp-Session-Id'] ?? '');
         $this->assertNotSame('', $this->sessionId, 'initialize should open a session: '.wp_json_encode($init->get_data()));
 
-        // Verify gds/* tools are exposed through their own registration metadata.
+        // Verify gds/* abilities are reachable either directly or through the
+        // default server's meta-tools (discover / get-info / execute).
         $toolNames = array_column($this->rpc('tools/list')['tools'] ?? [], 'name');
-        if (! in_array('gds/help', $toolNames, true)) {
-            $this->markTestSkipped('MCP adapter loaded but gds/* tools not registered.');
+        if (in_array('mcp-adapter-execute-ability', $toolNames, true)) {
+            $this->usesMetaTools = true;
+        } elseif (! in_array('gds/help', $toolNames, true)) {
+            $this->markTestSkipped('MCP adapter loaded but neither meta-tools nor gds/* tools registered.');
         }
     }
 
@@ -104,14 +110,41 @@ class McpProtocolTest extends AbilityTestCase
     }
 
     /**
-     * Call a tool through the MCP JSON-RPC protocol.
+     * Call a gds/* ability through the MCP JSON-RPC protocol.
      */
     private function callTool(string $name, array $arguments = [], int $requestId = 1): array
     {
+        if ($this->usesMetaTools) {
+            return $this->rpc('tools/call', [
+                'name' => 'mcp-adapter-execute-ability',
+                'arguments' => [
+                    'ability_name' => $name,
+                    'parameters' => (object) $arguments,
+                ],
+            ], $requestId);
+        }
+
         return $this->rpc('tools/call', [
             'name' => $name,
             'arguments' => (object) $arguments,
         ], $requestId);
+    }
+
+    /**
+     * Extract the ability payload from a tool call response (unwrapping
+     * mcp-adapter-execute-ability's { success, data } envelope when present).
+     *
+     * @param  array<string, mixed>  $response
+     * @return array<string, mixed>
+     */
+    private function payload(array $response): array
+    {
+        $structured = (array) ($response['structuredContent'] ?? []);
+        if ($this->usesMetaTools && ($structured['success'] ?? false) === true && is_array($structured['data'] ?? null)) {
+            return $structured['data'];
+        }
+
+        return $structured;
     }
 
     // ── Tools Discovery ───────────────────────────────────────────
@@ -124,6 +157,22 @@ class McpProtocolTest extends AbilityTestCase
         $this->assertArrayHasKey('tools', $response);
 
         $toolNames = array_column($response['tools'], 'name');
+        if ($this->usesMetaTools) {
+            $this->assertContains('mcp-adapter-discover-abilities', $toolNames);
+            $this->assertContains('mcp-adapter-get-ability-info', $toolNames);
+            $this->assertContains('mcp-adapter-execute-ability', $toolNames);
+
+            $discovered = $this->rpc('tools/call', [
+                'name' => 'mcp-adapter-discover-abilities',
+                'arguments' => (object) [],
+            ]);
+            $abilities = array_column($discovered['structuredContent']['abilities'] ?? [], 'name');
+            $this->assertContains('gds/help', $abilities);
+            $this->assertContains('gds/content-list', $abilities);
+
+            return;
+        }
+
         $this->assertContains('gds/help', $toolNames);
         $this->assertContains('gds/content-list', $toolNames);
     }
@@ -133,11 +182,31 @@ class McpProtocolTest extends AbilityTestCase
         $response = $this->rpc('tools/list');
 
         foreach ($response['tools'] as $tool) {
-            if (! str_starts_with($tool['name'], 'gds/')) {
-                continue;
-            }
             $this->assertArrayHasKey('inputSchema', $tool, "Tool '{$tool['name']}' missing inputSchema.");
         }
+
+        if ($this->usesMetaTools) {
+            $info = $this->rpc('tools/call', [
+                'name' => 'mcp-adapter-get-ability-info',
+                'arguments' => ['ability_name' => 'gds/content-list'],
+            ]);
+            $this->assertArrayHasKey('input_schema', $info['structuredContent'] ?? []);
+        }
+    }
+
+    public function test_resources_list_and_read_exposes_gds_resources(): void
+    {
+        $list = $this->rpc('resources/list');
+        $uris = array_column($list['resources'] ?? [], 'uri');
+        $debug = 'resources/list returned: '.wp_json_encode($list);
+        $this->assertContains('site://pages', $uris, $debug);
+        $this->assertContains('blocks://catalog', $uris, $debug);
+        $this->assertContains('theme://json', $uris, $debug);
+
+        $read = $this->rpc('resources/read', ['uri' => 'site://pages']);
+        $this->assertNotEmpty($read['contents'] ?? [], 'resources/read returned: '.wp_json_encode($read));
+        $decoded = json_decode((string) ($read['contents'][0]['text'] ?? ''), true);
+        $this->assertIsArray($decoded);
     }
 
     // ── Successful Tool Calls ─────────────────────────────────────
@@ -155,8 +224,9 @@ class McpProtocolTest extends AbilityTestCase
 
         // Should have structuredContent
         $this->assertArrayHasKey('structuredContent', $response);
-        $this->assertArrayHasKey('groups', $response['structuredContent']);
-        $this->assertArrayHasKey('total', $response['structuredContent']);
+        $payload = $this->payload($response);
+        $this->assertArrayHasKey('groups', $payload);
+        $this->assertArrayHasKey('total', $payload);
     }
 
     public function test_call_content_list_tool(): void
@@ -169,8 +239,9 @@ class McpProtocolTest extends AbilityTestCase
         ]);
 
         $this->assertArrayHasKey('structuredContent', $response);
-        $this->assertArrayHasKey('posts', $response['structuredContent']);
-        $this->assertArrayHasKey('total', $response['structuredContent']);
+        $payload = $this->payload($response);
+        $this->assertArrayHasKey('posts', $payload);
+        $this->assertArrayHasKey('total', $payload);
     }
 
     public function test_call_content_read_tool(): void
@@ -187,7 +258,7 @@ class McpProtocolTest extends AbilityTestCase
         ]);
 
         $this->assertArrayHasKey('structuredContent', $response);
-        $this->assertSame($id, $response['structuredContent']['id']);
+        $this->assertSame($id, $this->payload($response)['id']);
     }
 
     public function test_call_terms_list_tool(): void
@@ -198,8 +269,9 @@ class McpProtocolTest extends AbilityTestCase
         ]);
 
         $this->assertArrayHasKey('structuredContent', $response);
-        $this->assertIsArray($response['structuredContent']['terms']);
-        $this->assertArrayHasKey('total', $response['structuredContent']);
+        $payload = $this->payload($response);
+        $this->assertIsArray($payload['terms']);
+        $this->assertArrayHasKey('total', $payload);
     }
 
     public function test_call_site_map_tool(): void
@@ -221,7 +293,7 @@ class McpProtocolTest extends AbilityTestCase
         ]);
 
         $this->assertArrayHasKey('structuredContent', $response);
-        $this->assertArrayHasKey('summary', $response['structuredContent']);
+        $this->assertArrayHasKey('summary', $this->payload($response));
     }
 
     // ── Error Handling ────────────────────────────────────────────
@@ -230,8 +302,10 @@ class McpProtocolTest extends AbilityTestCase
     {
         $response = $this->callTool('gds/nonexistent-tool');
 
-        // Should be a JSON-RPC error, not a tool result
-        $this->assertArrayHasKey('error', $response);
+        $this->assertTrue(
+            isset($response['error']) || ! empty($response['isError']) || ($response['structuredContent']['success'] ?? null) === false,
+            'Unknown ability should return an error: '.wp_json_encode($response),
+        );
     }
 
     public function test_call_with_invalid_input_returns_error(): void
@@ -240,10 +314,9 @@ class McpProtocolTest extends AbilityTestCase
             'type' => 'nonexistent_type',
         ]);
 
-        // Should have isError flag in the content
         $this->assertTrue(
-            ! empty($response['isError']) || ! empty($response['error']),
-            'Invalid input should produce an error response.'
+            ! empty($response['isError']) || ! empty($response['error']) || ($response['structuredContent']['success'] ?? null) === false,
+            'Invalid input should produce an error response: '.wp_json_encode($response),
         );
     }
 
