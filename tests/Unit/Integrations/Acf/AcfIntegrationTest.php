@@ -153,17 +153,7 @@ class AcfIntegrationTest extends WP_UnitTestCase
             'fields' => ['report_test_field' => 'saved', 'not_a_field' => 'x'],
         ]);
 
-        $fieldObj = acf_get_field('report_test_field');
-        $group = is_array($fieldObj) ? acf_get_field_group($fieldObj['parent'] ?? '') : null;
-        $diag = wp_json_encode([
-            'fields_errors' => $result['fields_errors'] ?? null,
-            'parent' => is_array($fieldObj) ? ($fieldObj['parent'] ?? null) : gettype($fieldObj),
-            'group_active' => is_array($group) ? ($group['active'] ?? null) : $group,
-            'visible' => is_array($group) ? acf_get_field_group_visibility($group, ['post_id' => $postId, 'post_type' => get_post_type($postId)]) : null,
-            'loc_type' => function_exists('acf_get_location_type') ? (bool) acf_get_location_type('post_type') : 'no_fn',
-            'can_edit_meta' => current_user_can('edit_post_meta', $postId, 'report_test_field'),
-        ]);
-        $this->assertSame('saved', get_field('report_test_field', $postId), 'ACF diag: '.$diag);
+        $this->assertSame('saved', get_field('report_test_field', $postId));
         $this->assertSame(['not_a_field'], array_keys($result['fields_errors']));
         $this->assertSame('', get_post_meta($postId, 'not_a_field', true));
     }
@@ -229,6 +219,13 @@ class AcfIntegrationTest extends WP_UnitTestCase
     public function test_content_update_enforces_acf_location_rules_role_and_active_status(): void
     {
         acf_add_local_field_group([
+            'key' => 'group_post_allowed',
+            'title' => 'Post Allowed',
+            'fields' => [['key' => 'field_post_allowed', 'label' => 'Allowed', 'name' => 'allowed_post_field', 'type' => 'text']],
+            'location' => [[['param' => 'post_type', 'operator' => '==', 'value' => 'post']]],
+            'active' => true,
+        ]);
+        acf_add_local_field_group([
             'key' => 'group_page_only',
             'title' => 'Page Only',
             'fields' => [['key' => 'field_page_only', 'label' => 'Page Only', 'name' => 'page_only_field', 'type' => 'text']],
@@ -260,12 +257,14 @@ class AcfIntegrationTest extends WP_UnitTestCase
             'type' => 'posts',
             'id' => $postId,
             'fields' => [
+                'allowed_post_field' => 'ok',
                 'page_only_field' => 'nope',
                 'admin_only_field' => 'escalated',
                 'inactive_field' => 'dead',
             ],
         ]);
 
+        $this->assertSame('ok', get_field('allowed_post_field', $postId));
         $this->assertSame(['page_only_field', 'admin_only_field', 'inactive_field'], array_keys($result['fields_errors'] ?? []));
         $this->assertSame('', get_post_meta($postId, 'page_only_field', true));
         $this->assertSame('', get_post_meta($postId, 'admin_only_field', true));

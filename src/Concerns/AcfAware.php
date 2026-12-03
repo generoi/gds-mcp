@@ -30,6 +30,10 @@ trait AcfAware
             return array_fill_keys(array_map('strval', array_keys($fields)), 'ACF is not active.');
         }
 
+        if (! current_user_can('edit_post', $postId)) {
+            return array_fill_keys(array_map('strval', array_keys($fields)), 'You do not have permission to edit this post.');
+        }
+
         // update_field() stores as given; ACF's own form and REST saves filter
         // for users who may not post unfiltered HTML, so this does too.
         $allowUnfiltered = function_exists('acf_allow_unfiltered_html') ? acf_allow_unfiltered_html() : current_user_can('unfiltered_html');
@@ -44,15 +48,13 @@ trait AcfAware
             }
             // Only allow registered top-level ACF fields from an active field
             // group whose location rules match this post and current user.
+            // (Note: ACF's acf_map_post_meta_caps() intentionally denies
+            // edit_post_meta on its own field keys for all users so raw custom
+            // field UI cannot bypass ACF, so we authorize via edit_post +
+            // ACF's own field group visibility rules.)
             $fieldObj = acf_get_field($keyStr);
             if (! is_array($fieldObj) || ! self::isFieldAllowedForPost($fieldObj, $postId)) {
                 $errors[$keyStr] = 'Not an active ACF field available for this post and user.';
-
-                continue;
-            }
-            $fieldName = (string) ($fieldObj['name'] ?? '');
-            if ($fieldName !== '' && ! current_user_can('edit_post_meta', $postId, $fieldName)) {
-                $errors[$keyStr] = 'You do not have permission to edit this ACF field.';
 
                 continue;
             }
