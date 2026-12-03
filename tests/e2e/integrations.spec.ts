@@ -19,7 +19,7 @@ test('Gravity Forms + Webhooks end-to-end through live MCP with secret masking',
   const oauth = await authorizeViaBrowser(page, request, 'GF E2E Client');
   const mcp = await openMcpSession(request, oauth.resource, oauth.accessToken);
 
-  const formRes = await mcp.callTool('gds/forms-create', {
+  const formRes = await mcp.callAbility('gds/forms-create', {
     title: `E2E Contact Form ${Date.now()}`,
     fields: [{ id: 1, type: 'text', label: 'Your Name' }],
   });
@@ -28,7 +28,7 @@ test('Gravity Forms + Webhooks end-to-end through live MCP with secret masking',
   const formId = Number(form.id);
   expect(formId).toBeGreaterThan(0);
 
-  const feedRes = await mcp.callTool('gds/feeds-create', {
+  const feedRes = await mcp.callAbility('gds/feeds-create', {
     form_id: formId,
     addon_slug: 'gravityformswebhooks',
     meta: {
@@ -43,14 +43,14 @@ test('Gravity Forms + Webhooks end-to-end through live MCP with secret masking',
   const feedId = Number(createdFeed.id);
   expect(feedId).toBeGreaterThan(0);
 
-  const readRes = await mcp.callTool('gds/feeds-read', { id: feedId });
+  const readRes = await mcp.callAbility('gds/feeds-read', { id: feedId });
   expect(readRes.status).toBe(200);
   const readText = JSON.stringify(readRes.json);
   expect(readText).not.toContain('supersecret123');
   expect(readText).not.toContain('e2e-top-secret');
   expect(readText).toContain('********');
 
-  const delRes = await mcp.callTool('gds/feeds-delete', { id: feedId });
+  const delRes = await mcp.callAbility('gds/feeds-delete', { id: feedId });
   expect(delRes.status).toBe(200);
 });
 
@@ -71,11 +71,11 @@ test('Polylang post translation and audit end-to-end through live MCP', async ({
   const oauth = await authorizeViaBrowser(page, request, 'Polylang E2E Client');
   const mcp = await openMcpSession(request, oauth.resource, oauth.accessToken);
 
-  const langsRes = await mcp.callTool('gds/translations-list-languages');
+  const langsRes = await mcp.callAbility('gds/languages-list');
   expect(langsRes.status).toBe(200);
   expect(JSON.stringify(langsRes.json)).toContain('"fi"');
 
-  const enPostRes = await mcp.callTool('gds/content-create', {
+  const enPostRes = await mcp.callAbility('gds/content-create', {
     type: 'posts',
     title: `E2E English ${Date.now()}`,
     content: '<!-- wp:paragraph --><p>Hello world</p><!-- /wp:paragraph -->',
@@ -86,7 +86,7 @@ test('Polylang post translation and audit end-to-end through live MCP', async ({
   const enPost = extractToolPayload(enPostRes.json);
   expect(typeof enPost.id).toBe('number');
 
-  const fiPostRes = await mcp.callTool('gds/translations-create', {
+  const fiPostRes = await mcp.callAbility('gds/translations-create', {
     source_id: enPost.id,
     lang: 'fi',
     title: `E2E Finnish ${Date.now()}`,
@@ -96,7 +96,7 @@ test('Polylang post translation and audit end-to-end through live MCP', async ({
   const fiPost = extractToolPayload(fiPostRes.json);
   expect(typeof fiPost.id).toBe('number');
 
-  const auditRes = await mcp.callTool('gds/translations-audit', { post_type: 'post' });
+  const auditRes = await mcp.callAbility('gds/translations-audit', { post_type: 'post' });
   expect(auditRes.status).toBe(200);
   const audit = extractToolPayload(auditRes.json);
   const summary = (audit.summary ?? {}) as { fully_translated?: number };

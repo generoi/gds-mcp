@@ -28,19 +28,25 @@ export function parseMcpBody(contentType: string, text: string): Record<string, 
 
 export function extractToolPayload(rpcResponse: Record<string, unknown>): Record<string, unknown> {
   const result = (rpcResponse.result ?? {}) as Record<string, unknown>;
+  let raw: Record<string, unknown> = result;
   if (result.structuredContent && typeof result.structuredContent === 'object') {
-    return result.structuredContent as Record<string, unknown>;
-  }
-  const content = Array.isArray(result.content) ? result.content : [];
-  const first = content[0] as { text?: string } | undefined;
-  if (first?.text) {
-    try {
-      return JSON.parse(first.text) as Record<string, unknown>;
-    } catch {
-      return { text: first.text };
+    raw = result.structuredContent as Record<string, unknown>;
+  } else {
+    const content = Array.isArray(result.content) ? result.content : [];
+    const first = content[0] as { text?: string } | undefined;
+    if (first?.text) {
+      try {
+        raw = JSON.parse(first.text) as Record<string, unknown>;
+      } catch {
+        raw = { text: first.text };
+      }
     }
   }
-  return result;
+  // Unwrap mcp-adapter-execute-ability's { success, data } envelope when present.
+  if (raw.success === true && raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)) {
+    return raw.data as Record<string, unknown>;
+  }
+  return raw;
 }
 
 export async function authorizeViaBrowser(
@@ -203,8 +209,19 @@ export async function openMcpSession(
         json: parseMcpBody(res.headers()['content-type'] ?? '', text),
       };
     },
-    async callTool(name: string, args: Record<string, unknown> = {}) {
-      return this.rpc('tools/call', { name, arguments: args });
+    async discoverAbilities() {
+      const res = await this.rpc('tools/call', {
+        name: 'mcp-adapter-discover-abilities',
+        arguments: {},
+      });
+      const payload = extractToolPayload(res.json);
+      return ((payload.abilities as Array<{ name: string }>) ?? []).map((a) => a.name);
+    },
+    async callAbility(abilityName: string, parameters: Record<string, unknown> = {}) {
+      return this.rpc('tools/call', {
+        name: 'mcp-adapter-execute-ability',
+        arguments: { ability_name: abilityName, parameters },
+      });
     },
   };
 }

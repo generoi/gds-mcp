@@ -9,18 +9,22 @@ test('full OAuth 2.1 browser consent, live MCP JSON-RPC, refresh rotation, and w
   const oauth = await authorizeViaBrowser(page, request, 'Playwright E2E Client');
   const mcp = await openMcpSession(request, oauth.resource, oauth.accessToken);
 
-  // List tools and confirm core gds/* tools are exposed.
+  // List MCP tools and discover public gds/* abilities through the adapter.
   const list = await mcp.rpc('tools/list');
   expect(list.status).toBe(200);
   const toolNames = ((list.json.result as { tools: Array<{ name: string }> }).tools ?? []).map(
     (t) => t.name,
   );
-  expect(toolNames).toContain('gds/help');
-  expect(toolNames).toContain('gds/content-create');
+  expect(toolNames).toContain('mcp-adapter-discover-abilities');
+  expect(toolNames).toContain('mcp-adapter-execute-ability');
+
+  const abilityNames = await mcp.discoverAbilities();
+  expect(abilityNames).toContain('gds/help');
+  expect(abilityNames).toContain('gds/content-create');
 
   // Create a real post over MCP and verify _undo is stripped for remote clients.
   const title = `E2E MCP Post ${Date.now()}`;
-  const created = await mcp.callTool('gds/content-create', {
+  const created = await mcp.callAbility('gds/content-create', {
     type: 'posts',
     title,
     content: '<!-- wp:paragraph --><p>Created over live MCP</p><!-- /wp:paragraph -->',
@@ -35,7 +39,7 @@ test('full OAuth 2.1 browser consent, live MCP JSON-RPC, refresh rotation, and w
   expect(storedTitle).toBe(title);
 
   // Remote clients must be blocked from gds/mail-send.
-  const mail = await mcp.callTool('gds/mail-send', {
+  const mail = await mcp.callAbility('gds/mail-send', {
     to: ['test@example.com'],
     subject: 'Blocked',
     body: 'Should not send remotely',
