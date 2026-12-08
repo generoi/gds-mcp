@@ -13,6 +13,9 @@ final class McpAuditConnector extends Connector
 {
     public string $name = AuditLog::CONNECTOR;
 
+    /**
+     * @var string[]
+     */
     public array $actions = [
         'wp_after_execute_ability',
     ];

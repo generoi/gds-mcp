@@ -3,8 +3,9 @@
 namespace GeneroWP\MCP\Tests\Unit\Integrations\Stream;
 
 use GeneroWP\MCP\Integrations\Stream\AuditLog;
+use GeneroWP\MCP\Integrations\Stream\McpAuditConnector;
 use GeneroWP\MCP\Tests\TestCase;
-use GeneroWP\MCP\Undo\McpRequest;
+use WP_Stream\Connector;
 
 class AuditLogTest extends TestCase
 {
@@ -50,9 +51,18 @@ class AuditLogTest extends TestCase
             }
         };
 
-        $entry = McpRequest::run(
-            static fn (): ?array => AuditLog::buildEntry('gds/help', [], ['topics' => []], $ability)
-        );
+        $previousRoute = $GLOBALS['wp']->query_vars['rest_route'] ?? null;
+        $GLOBALS['wp']->query_vars['rest_route'] = '/wp-abilities/v1/abilities/gds/help/run';
+
+        try {
+            $entry = AuditLog::buildEntry('gds/help', [], ['topics' => []], $ability);
+        } finally {
+            if ($previousRoute === null) {
+                unset($GLOBALS['wp']->query_vars['rest_route']);
+            } else {
+                $GLOBALS['wp']->query_vars['rest_route'] = $previousRoute;
+            }
+        }
 
         $this->assertNotNull($entry);
         $this->assertSame('Executed %1$s', $entry['message']);
@@ -88,9 +98,23 @@ class AuditLogTest extends TestCase
         }
     }
 
-    public function test_register_connector_is_noop_without_stream_plugin(): void
+    public function test_register_connector_respects_stream_presence_and_enabled_filter(): void
     {
         $existing = ['dummy'];
-        $this->assertSame($existing, AuditLog::registerConnector($existing));
+        $registered = AuditLog::registerConnector($existing);
+
+        if (class_exists(Connector::class)) {
+            $this->assertCount(2, $registered);
+            $this->assertInstanceOf(McpAuditConnector::class, $registered[1]);
+        } else {
+            $this->assertSame($existing, $registered);
+        }
+
+        add_filter('gds-mcp/stream_audit_enabled', '__return_false');
+        try {
+            $this->assertSame($existing, AuditLog::registerConnector($existing));
+        } finally {
+            remove_filter('gds-mcp/stream_audit_enabled', '__return_false');
+        }
     }
 }
