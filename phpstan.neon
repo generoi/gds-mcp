@@ -34,6 +34,10 @@ parameters:
         - '#Function update_field not found\.#'
         # Stream plugin
         - '#Function wp_stream_get_instance not found\.#'
+        - '#WP_Stream\\Connector#'
+        -
+          message: '#Call to an undefined method GeneroWP\\MCP\\Integrations\\Stream\\McpAuditConnector::log\(\)\.#'
+          path: src/Integrations/Stream/McpAuditConnector.php
         # Safe Redirect Manager + Redirection plugin
         - '#Function srm_[a-z_]+ not found\.#'
         - '#Red_Item#'
