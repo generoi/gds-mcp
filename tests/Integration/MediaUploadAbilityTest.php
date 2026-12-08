@@ -329,4 +329,21 @@ class MediaUploadAbilityTest extends AbilityTestCase
             unset($GLOBALS['wp_rest_application_password_uuid']);
         }
     }
+
+    public function test_refuses_active_web_mime_types_even_for_admins(): void
+    {
+        wp_set_current_user(self::factory()->user->create(['role' => 'administrator']));
+
+        foreach ([
+            ['payload.html', base64_encode('<html><script>alert(1)</script></html>')],
+            ['payload.js', base64_encode('alert(1);')],
+            ['payload.svg', base64_encode('<svg onload="alert(1)"></svg>')],
+        ] as [$filename, $encoded]) {
+            $result = $this->executeAbility('gds/media-upload', [
+                'base64' => $encoded,
+                'filename' => $filename,
+            ]);
+            $this->assertWPError($result, "Active web file {$filename} must be rejected.");
+        }
+    }
 }

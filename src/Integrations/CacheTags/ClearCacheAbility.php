@@ -65,6 +65,9 @@ final class ClearCacheAbility
      */
     public function execute(mixed $input = []): array|WP_Error
     {
+        if (! current_user_can('manage_options')) {
+            return new WP_Error('forbidden', 'You do not have permission to clear the cache.', ['status' => 403]);
+        }
 
         $input = (array) ($input ?? []);
         $type = $input['type'] ?? 'flush';
@@ -88,6 +91,16 @@ final class ClearCacheAbility
 
         $cacheTags = app(CacheTags::class);
         $siteActionEnabled = self::isSiteActionEnabled();
+
+        // On multisite without the per-site Site action enabled, both flush()
+        // and unprefixed tags purge the shared network cache across every site.
+        if (is_multisite() && ! $siteActionEnabled && ! is_super_admin()) {
+            return new WP_Error(
+                'network_cache_forbidden',
+                'On multisite without the per-site CacheTags Site action enabled, only network super admins may flush or purge cache tags.',
+                ['status' => 403]
+            );
+        }
 
         if ($type === 'tags') {
             $rawTags = $input['tags'] ?? [];

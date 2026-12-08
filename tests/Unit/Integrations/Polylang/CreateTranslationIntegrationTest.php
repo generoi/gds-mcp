@@ -173,13 +173,6 @@ class CreateTranslationIntegrationTest extends TestCase
 
     public function test_copies_meta_and_taxonomies(): void
     {
-        $sourceId = $this->createPost([
-            'post_type' => 'post',
-            'status' => 'publish',
-        ]);
-        update_post_meta($sourceId, 'custom_field', 'test_value');
-        wp_set_object_terms($sourceId, ['test-cat'], 'category');
-
         $defaultLang = pll_default_language();
         $targetLang = $defaultLang === 'en' ? 'fi' : 'en';
 
@@ -187,6 +180,24 @@ class CreateTranslationIntegrationTest extends TestCase
         if (! in_array($targetLang, $languages, true)) {
             $this->markTestSkipped("Target language '{$targetLang}' not configured.");
         }
+
+        $sourceCat = wp_insert_term('Translated Cat', 'category', ['slug' => 'translated-cat-src']);
+        $targetCat = wp_insert_term('Translated Cat Target', 'category', ['slug' => 'translated-cat-dst']);
+        $untranslatedCat = wp_insert_term('Untranslated Cat', 'category', ['slug' => 'untranslated-cat-src']);
+        pll_set_term_language($sourceCat['term_id'], $defaultLang);
+        pll_set_term_language($targetCat['term_id'], $targetLang);
+        pll_set_term_language($untranslatedCat['term_id'], $defaultLang);
+        pll_save_term_translations([
+            $defaultLang => $sourceCat['term_id'],
+            $targetLang => $targetCat['term_id'],
+        ]);
+
+        $sourceId = $this->createPost([
+            'post_type' => 'post',
+            'status' => 'publish',
+        ]);
+        update_post_meta($sourceId, 'custom_field', 'test_value');
+        wp_set_object_terms($sourceId, [$sourceCat['term_id'], $untranslatedCat['term_id']], 'category');
 
         $result = (new CreateTranslationAbility)->execute([
             'source_id' => $sourceId,
@@ -198,8 +209,10 @@ class CreateTranslationIntegrationTest extends TestCase
         // Meta should be copied.
         $this->assertSame('test_value', get_post_meta($result['id'], 'custom_field', true));
 
-        // Taxonomy terms should be copied.
+        // Translated taxonomy term should be mapped to target language; untranslated
+        // source-language term must NOT be attached cross-language.
         $terms = wp_get_object_terms($result['id'], 'category', ['fields' => 'slugs']);
-        $this->assertContains('test-cat', $terms);
+        $this->assertContains('translated-cat-dst', $terms);
+        $this->assertNotContains('untranslated-cat-src', $terms);
     }
 }

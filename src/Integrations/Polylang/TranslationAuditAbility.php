@@ -182,32 +182,73 @@ final class TranslationAuditAbility
             'paged' => $page,
             'orderby' => 'ID',
             'order' => 'ASC',
-            'fields' => 'ids',
+            'update_post_term_cache' => true,
+            'update_post_meta_cache' => false,
             'lang' => '', // Disable Polylang's automatic language filtering.
         ]);
 
+        // Determine the full set of statuses covered by the query so mixed-status
+        // translation groups (e.g. when status='any') are deduplicated to their
+        // lowest-ID member in the query instead of being counted twice.
+        $queriedStatuses = $status === 'any'
+            ? array_values(get_post_stati(['exclude_from_search' => false]))
+            : [$status];
+
+        /** @var array<string, list<\WP_Post>> $postsByType */
         $postsByType = [];
-        foreach ($query->posts as $postId) {
-            // The status check above is coarse; a private post or another
-            // user's draft may still be one this caller cannot read.
-            if (! current_user_can('read_post', $postId)) {
+        /** @var array<int, array<string, int>> $translationsByPost */
+        $translationsByPost = [];
+        $loadedIds = [];
+        $siblingIdsToPrime = [];
+
+        foreach ($query->posts as $post) {
+            if (! $post instanceof \WP_Post) {
                 continue;
             }
-            $postsByType[get_post_type($postId)][] = $postId;
+            $loadedIds[$post->ID] = true;
+            // The status check above is coarse; a private post or another
+            // user's draft may still be one this caller cannot read.
+            if (! current_user_can('read_post', $post->ID)) {
+                continue;
+            }
+            $postsByType[$post->post_type][] = $post;
+
+            // Term cache was primed by WP_Query above, so this hits cache.
+            $translations = pll_get_post_translations($post->ID);
+            $translationsByPost[$post->ID] = $translations;
+            foreach ($translations as $siblingId) {
+                $siblingId = (int) $siblingId;
+                if ($siblingId > 0 && ! isset($loadedIds[$siblingId])) {
+                    $siblingIdsToPrime[$siblingId] = true;
+                }
+            }
         }
 
-        foreach ($postsByType as $postType => $postIds) {
+        // Batch-prime sibling posts in a single query before checking statuses.
+        if ($siblingIdsToPrime !== []) {
+            _prime_post_caches(array_keys($siblingIdsToPrime), false, false);
+        }
+
+        foreach ($postsByType as $postType => $posts) {
             $typeMissing = [];
             $typeTotal = 0;
 
-            foreach ($postIds as $postId) {
-                $translations = pll_get_post_translations($postId);
+            foreach ($posts as $sourcePost) {
+                $postId = $sourcePost->ID;
+                $translations = $translationsByPost[$postId] ?? [];
 
                 // Report each translation group once, at its lowest-id member
-                // with the same status — stable across pages.
+                // included in the queried statuses — stable across pages and
+                // immune to mixed-status double-counting when status='any'.
                 foreach ($translations as $siblingId) {
-                    if ($siblingId < $postId && get_post_status($siblingId) === get_post_status($postId)) {
-                        continue 2;
+                    $siblingId = (int) $siblingId;
+                    if ($siblingId < $postId) {
+                        $siblingStatus = get_post_status($siblingId);
+                        if (is_string($siblingStatus)
+                            && in_array($siblingStatus, $queriedStatuses, true)
+                            && current_user_can('read_post', $siblingId)) {
+                            continue 2;
+                        }
                     }
                 }
                 // A post written in the target language, with no other
@@ -239,10 +280,9 @@ final class TranslationAuditAbility
                 }
 
                 if (! empty($missingLangs)) {
-                    $sourcePost = get_post($postId);
                     $typeMissing[] = [
                         'id' => $postId,
-                        'title' => $sourcePost ? $sourcePost->post_title : '(unknown)',
+                        'title' => $sourcePost->post_title,
                         'source_language' => self::getPostLanguage($postId) ?? 'unknown',
                         'missing_languages' => $missingLangs,
                     ];

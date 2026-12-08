@@ -60,10 +60,16 @@ class ManageRedirectsAbilityTest extends WP_UnitTestCase
             $this->assertSame('invalid_to', $result->get_error_code());
         }
 
-        foreach (['/', '/wp-admin', '/wp-admin/options.php', '/wp-login.php', '/wp-json/mcp'] as $reservedFrom) {
+        foreach (['/', '/?x=1', '/wp-admin', '/wp-admin/options.php', '/%77p-admin', '/wp-login.php', '/wp-json/mcp', '//wp-admin'] as $reservedFrom) {
             $result = $ability->execute(['action' => 'create', 'from' => $reservedFrom, 'to' => '/safe-new']);
             $this->assertWPError($result, "Should reject from={$reservedFrom}");
-            $this->assertSame('reserved_from', $result->get_error_code());
+            $this->assertContains($result->get_error_code(), ['reserved_from', 'invalid_from']);
+        }
+
+        foreach (['/*', '/wp*', '/foo/../wp-admin', '/./wp-admin'] as $badFrom) {
+            $result = $ability->execute(['action' => 'create', 'from' => $badFrom, 'to' => '/safe-new']);
+            $this->assertWPError($result, "Should reject from={$badFrom}");
+            $this->assertSame('invalid_from', $result->get_error_code());
         }
 
         $crlf = $ability->execute(['action' => 'create', 'from' => "/old\r\n", 'to' => '/new']);

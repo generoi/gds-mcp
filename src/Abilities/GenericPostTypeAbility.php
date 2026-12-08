@@ -296,7 +296,10 @@ final class GenericPostTypeAbility
         if (! $route) {
             return new WP_Error('invalid_type', 'Unknown content type: '.($input['type'] ?? ''));
         }
-        $id = self::normalizeId($input['id'] ?? null);
+        $id = self::normalizeId($input['id'] ?? null, $route);
+        if (is_wp_error($id)) {
+            return $id;
+        }
         $rendered = ! empty($input['rendered']);
         unset($input['type'], $input['id'], $input['rendered']);
 
@@ -412,7 +415,10 @@ final class GenericPostTypeAbility
         if (! $route) {
             return new WP_Error('invalid_type', 'Unknown content type: '.($input['type'] ?? ''));
         }
-        $id = self::normalizeId($input['id'] ?? null);
+        $id = self::normalizeId($input['id'] ?? null, $route);
+        if (is_wp_error($id)) {
+            return $id;
+        }
 
         $acfFields = $input['fields'] ?? null;
         $lang = $input['lang'] ?? null;
@@ -433,8 +439,9 @@ final class GenericPostTypeAbility
 
         // Capture the full prior state (fields + meta + terms) BEFORE writing,
         // so the edit can be undone. Numeric ids only — composite template ids
-        // are an edge case we don't snapshot.
-        $undo = is_int($id) && $id ? Snapshot::postFields($id) : null;
+        // are an edge case we don't snapshot. Skip snapshotting when the caller
+        // cannot edit the post so unauthorized calls don't pay snapshot cost.
+        $undo = is_int($id) && $id > 0 && current_user_can('edit_post', $id) ? Snapshot::postFields($id) : null;
 
         $response = self::restPost("{$route}/{$id}", $input);
 
@@ -609,7 +616,10 @@ final class GenericPostTypeAbility
         if (! $route) {
             return new WP_Error('invalid_type', 'Unknown content type: '.($input['type'] ?? ''));
         }
-        $id = self::normalizeId($input['id'] ?? null);
+        $id = self::normalizeId($input['id'] ?? null, $route);
+        if (is_wp_error($id)) {
+            return $id;
+        }
         $priorStatus = is_int($id) ? (string) get_post_status($id) : '';
 
         // Always trash (recoverable): permanent deletion is not exposed to
@@ -624,7 +634,7 @@ final class GenericPostTypeAbility
         }
         // What trashing resets (the homepage settings, stickiness), so the
         // undo can put it back.
-        $sideEffects = is_int($id) ? Snapshot::trashSideEffects($id) : [];
+        $sideEffects = is_int($id) && $id > 0 && current_user_can('delete_post', $id) ? Snapshot::trashSideEffects($id) : [];
         $response = self::dispatchDelete($route, $id, false);
         if (self::isRestError($response)
             && self::restErrorToWpError($response)->get_error_code() === 'rest_trash_not_supported') {
@@ -655,14 +665,22 @@ final class GenericPostTypeAbility
     /**
      * Normalize an id for REST routing.
      *
-     * Accepts an integer post id, or a composite "{theme}//{slug}" id used by
-     * /wp/v2/templates and /wp/v2/template-parts. The WP_REST_Templates_Controller
-     * route pattern explicitly matches the double-slash form, so we pass the
-     * string through unchanged. Anything else is coerced to int (legacy behaviour).
+     * Accepts an integer post id, or — strictly on /wp/v2/templates and
+     * /wp/v2/template-parts — a composite "{theme}//{slug}" id matching
+     * `/^[a-zA-Z0-9._-]+\/\/[a-zA-Z0-9._-]+$/`. Rejects malformed composite
+     * strings or `//` on any other route so callers cannot smuggle sub-routes
+     * like `theme//slug/revisions/42`.
      */
-    private static function normalizeId(mixed $rawId): int|string
+    private static function normalizeId(mixed $rawId, string $route): int|string|WP_Error
     {
         if (is_string($rawId) && str_contains($rawId, '//')) {
+            if (! in_array($route, ['/wp/v2/templates', '/wp/v2/template-parts'], true)) {
+                return new WP_Error('invalid_id', 'Composite template IDs are only valid for templates and template parts.', ['status' => 400]);
+            }
+            if (preg_match('/^[a-zA-Z0-9._-]+\/\/[a-zA-Z0-9._-]+$/', $rawId) !== 1) {
+                return new WP_Error('invalid_id', 'Invalid composite template ID format.', ['status' => 400]);
+            }
+
             return $rawId;
         }
 

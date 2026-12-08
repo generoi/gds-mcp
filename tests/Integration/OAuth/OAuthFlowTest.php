@@ -945,6 +945,39 @@ class OAuthFlowTest extends TestCase
         $this->assertCount(4000, get_option('gds_mcp_oauth_clients'), 'The store does not grow past twice the cap.');
     }
 
+    public function test_mismatched_get_and_post_rest_route_is_not_authenticated(): void
+    {
+        $tokens = $this->connect();
+        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer '.$tokens['access_token'];
+        $_GET['rest_route'] = '/wp/v2/users';
+        $_POST['rest_route'] = '/mcp/test-server';
+
+        try {
+            $this->assertFalse(BearerAuth::authenticate(false));
+        } finally {
+            unset($_GET['rest_route'], $_POST['rest_route'], $_SERVER['HTTP_AUTHORIZATION']);
+        }
+    }
+
+    public function test_revoking_refresh_token_succeeds_even_after_user_is_demoted(): void
+    {
+        $tokens = $this->connect();
+        $user = new \WP_User($this->editor);
+        $user->set_role('subscriber');
+
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_SERVER['CONTENT_TYPE'] = 'application/x-www-form-urlencoded';
+        $_POST['token'] = $tokens['refresh_token'];
+        try {
+            $res = $this->capture(fn () => Token::handleRevocation());
+        } finally {
+            unset($_POST['token']);
+        }
+
+        $this->assertSame(200, $res->status);
+        $this->assertSame([], Grants::all($this->editor), 'Demoted user grant must still be revocable.');
+    }
+
     public function test_a_full_client_store_never_evicts_the_client_just_registered(): void
     {
         $connected = null;

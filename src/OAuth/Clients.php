@@ -325,7 +325,12 @@ final class Clients
             return;
         }
 
-        $index[$clientId] = time();
+        $now = time();
+        if ($now - $index[$clientId] < DAY_IN_SECONDS) {
+            return;
+        }
+
+        $index[$clientId] = $now;
         update_option(self::INDEX_OPTION, $index, false);
     }
 

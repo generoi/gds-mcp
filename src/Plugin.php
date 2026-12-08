@@ -51,6 +51,11 @@ class Plugin
         // MCP endpoint runs; remember what wp-admin registers.
         Integrations\Polylang\RegisteredStrings::register();
 
+        // Gravity Forms Webhooks execution-time SSRF guard must be registered
+        // on every request (including frontend form submissions / cron), not
+        // only when wp_abilities_api_init fires.
+        Integrations\GravityForms\FeedGuard::register();
+
         // Clear cached schemas when plugins change (abilities may differ)
         add_action('activated_plugin', [self::class, 'clearSchemaCache'], 10, 2);
         add_action('deactivated_plugin', [self::class, 'clearSchemaCache'], 10, 2);

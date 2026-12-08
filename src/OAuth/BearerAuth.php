@@ -18,6 +18,11 @@ final class BearerAuth
      */
     private static ?string $audience = null;
 
+    /**
+     * Re-entrancy guard for capability checks run during determine_current_user.
+     */
+    private static bool $checkingCapability = false;
+
     public static function register(): void
     {
         add_filter('determine_current_user', [self::class, 'authenticate']);
@@ -70,7 +75,7 @@ final class BearerAuth
         $audience = Metadata::routeOf($payload['grant']['resource']);
         $route = self::requestedRoute();
 
-        if ($audience === null || $route === null || ! hash_equals($audience, $route)) {
+        if ($audience === null || $route === null || ! hash_equals(strtolower($audience), strtolower($route))) {
             return $user;
         }
 
@@ -79,6 +84,21 @@ final class BearerAuth
         // the path is the only thing telling two sites' grants apart.
         if (! str_starts_with($payload['grant']['resource'], untrailingslashit(home_url()).'/')) {
             return $user;
+        }
+
+        // Enforce mayConnect() before authenticating the user so demoted
+        // accounts cannot reach pre-REST init/wp_loaded hooks. Guard against
+        // re-entrancy in case a user_has_cap filter queries the current user.
+        if (self::$checkingCapability) {
+            return $user;
+        }
+        self::$checkingCapability = true;
+        try {
+            if (! Grants::mayConnect($payload['user'])) {
+                return $user;
+            }
+        } finally {
+            self::$checkingCapability = false;
         }
 
         self::$audience = $audience;
@@ -118,7 +138,7 @@ final class BearerAuth
             ? untrailingslashit((string) $GLOBALS['wp']->query_vars['rest_route'])
             : '';
 
-        if (hash_equals(self::$audience, $route)) {
+        if (hash_equals(strtolower(self::$audience), strtolower($route))) {
             return $errors;
         }
 
@@ -190,10 +210,23 @@ final class BearerAuth
 
         // phpcs:disable WordPress.Security.NonceVerification -- Reads the route
         // WordPress itself will dispatch; changes nothing.
-        foreach ([$_POST, $_GET] as $source) {
-            if (isset($source['rest_route']) && is_string($source['rest_route'])) {
-                return untrailingslashit(Server::param($source, 'rest_route'));
-            }
+        $postRoute = isset($_POST['rest_route']) && is_string($_POST['rest_route'])
+            ? untrailingslashit(Server::param($_POST, 'rest_route'))
+            : null;
+        $getRoute = isset($_GET['rest_route']) && is_string($_GET['rest_route'])
+            ? untrailingslashit(Server::param($_GET, 'rest_route'))
+            : null;
+
+        // Refuse ambiguous requests where query and body name different routes.
+        if ($postRoute !== null && $getRoute !== null && ! hash_equals(strtolower($postRoute), strtolower($getRoute))) {
+            return null;
+        }
+
+        if ($postRoute !== null) {
+            return $postRoute;
+        }
+        if ($getRoute !== null) {
+            return $getRoute;
         }
         // phpcs:enable WordPress.Security.NonceVerification
 

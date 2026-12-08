@@ -31,6 +31,8 @@ final class FeedsAbility
 
     public static function register(): void
     {
+        FeedGuard::register();
+
         $instance = new self;
 
         HelpAbility::registerAbility('gds/feeds-list', [
@@ -219,11 +221,14 @@ final class FeedsAbility
 
         $input = json_decode(json_encode($input ?? []), true) ?: [];
         $formId = (int) ($input['form_id'] ?? 0);
-        $addonSlug = (string) ($input['addon_slug'] ?? '');
+        $addonSlug = trim((string) ($input['addon_slug'] ?? ''));
         $meta = $input['meta'] ?? [];
 
-        if (! $formId) {
-            return new WP_Error('missing_form_id', 'form_id is required.');
+        if ($formId <= 0) {
+            return new WP_Error('missing_form_id', 'form_id must be a positive integer.');
+        }
+        if (! \GFAPI::form_id_exists($formId)) {
+            return new WP_Error('form_not_found', "Form {$formId} not found.");
         }
         if ($addonSlug === '') {
             return new WP_Error('missing_addon_slug', 'addon_slug is required.');
@@ -236,7 +241,7 @@ final class FeedsAbility
             return $error;
         }
 
-        $result = \GFAPI::add_feed($formId, FeedGuard::stripMasks($meta), $addonSlug);
+        $result = \GFAPI::add_feed($formId, FeedGuard::stripMasks($meta, $addonSlug), $addonSlug);
         if (is_wp_error($result)) {
             return $result;
         }
@@ -294,6 +299,13 @@ final class FeedsAbility
             'feed_order' => (int) $existing['feed_order'],
         ];
 
+        if (array_key_exists('form_id', $input)) {
+            $newFormId = (int) $input['form_id'];
+            if ($newFormId <= 0 || ! \GFAPI::form_id_exists($newFormId)) {
+                return new WP_Error('form_not_found', "Form {$newFormId} not found.");
+            }
+        }
+
         if (array_key_exists('meta', $input)) {
             $meta = $input['meta'];
             if (! is_array($meta)) {
@@ -305,20 +317,26 @@ final class FeedsAbility
             }
             // GFAPI::update_feed() only finds active feeds because get_feeds()
             // filters is_active=1 by default. Temporarily activate an inactive
-            // feed around the meta write and restore its active state afterwards.
+            // feed around the meta write and always restore is_active = 0 on
+            // failure or when the caller did not explicitly change is_active.
             $wasInactive = empty($existing['is_active']);
+            $metaSucceeded = false;
             if ($wasInactive) {
                 \GFAPI::update_feed_property($id, 'is_active', 1);
             }
-            // GFAPI::update_feed's form_id arg is used to filter the lookup
-            // ("feed X belonging to form Y") rather than as a new form_id —
-            // passing the target form id to move a feed just makes the lookup
-            // fail. Always update meta without form_id, then move separately.
-            // update_feed() replaces the whole meta, so merge in what is kept.
-            // A secret sent back as the mask keeps what is stored.
-            $result = \GFAPI::update_feed($id, $mergedMeta);
-            if ($wasInactive && ! array_key_exists('is_active', $input)) {
-                \GFAPI::update_feed_property($id, 'is_active', 0);
+            try {
+                // GFAPI::update_feed's form_id arg is used to filter the lookup
+                // ("feed X belonging to form Y") rather than as a new form_id —
+                // passing the target form id to move a feed just makes the lookup
+                // fail. Always update meta without form_id, then move separately.
+                // update_feed() replaces the whole meta, so merge in what is kept.
+                // A secret sent back as the mask keeps what is stored.
+                $result = \GFAPI::update_feed($id, $mergedMeta);
+                $metaSucceeded = ! is_wp_error($result) && $result !== false;
+            } finally {
+                if ($wasInactive && (! $metaSucceeded || ! array_key_exists('is_active', $input))) {
+                    \GFAPI::update_feed_property($id, 'is_active', 0);
+                }
             }
             if (is_wp_error($result)) {
                 return $result;
@@ -443,6 +461,13 @@ final class FeedsAbility
 
         if ($error = FeedGuard::validateWrite((string) ($source['addon_slug'] ?? ''), (array) ($source['meta'] ?? []))) {
             return $error;
+        }
+
+        foreach ($targetFormIds as $targetFormId) {
+            $targetFormId = (int) $targetFormId;
+            if ($targetFormId <= 0 || ! \GFAPI::form_id_exists($targetFormId)) {
+                return new WP_Error('form_not_found', "Target form {$targetFormId} not found.");
+            }
         }
 
         $created = [];

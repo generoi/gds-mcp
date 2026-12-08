@@ -19,7 +19,73 @@ final class FeedGuard
 
     private const SECRET_HEADER_PATTERN = '/(authorization|api[-_]?key|token|secret|cookie|password|auth)/i';
 
-    private const SECRET_QUERY_PATTERN = '/^(token|key|api[-_]?key|secret|password|auth|access_token)$/i';
+    private const SECRET_QUERY_PATTERN = '/(?:^|[-_])(token|key|secret|password|passwd|pwd|auth|signature|sig|credential|bearer)(?:$|[-_])|api[-_]?key|access[-_]?token|auth[-_]?token|client[-_]?secret|private[-_]?key/i';
+
+    private const SECRET_KEY_PATTERN = '/(?:^|[-_])(secret|token|password|passwd|pwd|api[-_]?key|private[-_]?key|access[-_]?key|client[-_]?secret|auth[-_]?token|bearer|credential|signature|signing[-_]?key)(?:$|[-_])|api[-_]?key|access[-_]?token|client[-_]?secret|private[-_]?key|secret[-_]?key/i';
+
+    private const WEBHOOK_GUARD_MARKER = '_gds_mcp_guarded_webhook';
+
+    private static bool $hooksRegistered = false;
+
+    /**
+     * Hook Gravity Forms Webhooks execution so every outbound webhook request
+     * (including redirects and DNS resolution at fire time) passes through
+     * PublicUrlGuard::guard().
+     */
+    public static function register(): void
+    {
+        if (self::$hooksRegistered) {
+            return;
+        }
+        self::$hooksRegistered = true;
+
+        add_filter('gform_webhooks_request_args', [self::class, 'tagWebhookRequest'], 10, 4);
+        add_filter('pre_http_request', [self::class, 'guardWebhookHttpRequest'], 5, 3);
+    }
+
+    /**
+     * Mark outbound GF Webhook HTTP requests so {@see guardWebhookHttpRequest()}
+     * executes them inside PublicUrlGuard::guard().
+     *
+     * @param  array<string, mixed>  $requestArgs
+     * @param  array<string, mixed>  $feed
+     * @param  array<string, mixed>  $entry
+     * @param  array<string, mixed>  $form
+     * @return array<string, mixed>
+     */
+    public static function tagWebhookRequest(array $requestArgs, array $feed = [], array $entry = [], array $form = []): array
+    {
+        if (! apply_filters('gds-mcp/guard_webhook_requests', true, $feed, $entry, $form)) {
+            return $requestArgs;
+        }
+
+        $requestArgs[self::WEBHOOK_GUARD_MARKER] = true;
+
+        return $requestArgs;
+    }
+
+    /**
+     * Intercept marked GF Webhook requests and run them through
+     * PublicUrlGuard::guard() + wp_safe_remote_request() so DNS rebinding or
+     * open redirects on the target cannot reach internal addresses.
+     *
+     * @param  array<string, mixed>  $parsedArgs
+     */
+    public static function guardWebhookHttpRequest(mixed $pre, array $parsedArgs, string $url): mixed
+    {
+        if ($pre !== false || empty($parsedArgs[self::WEBHOOK_GUARD_MARKER])) {
+            return $pre;
+        }
+
+        unset($parsedArgs[self::WEBHOOK_GUARD_MARKER]);
+        $parsedArgs['redirection'] = min(3, max(0, (int) ($parsedArgs['redirection'] ?? 3)));
+
+        $response = PublicUrlGuard::guard(
+            static fn () => wp_safe_remote_request($url, $parsedArgs)
+        );
+
+        return is_wp_error($response) ? PublicUrlGuard::refusal($response) : $response;
+    }
 
     /**
      * Guard high-risk feed writes before persisting via GFAPI.
@@ -28,6 +94,15 @@ final class FeedGuard
      */
     public static function validateWrite(string $addonSlug, array $meta): ?WP_Error
     {
+        $addonSlug = trim($addonSlug);
+        if ($addonSlug === '' || preg_match('/^[a-z0-9_-]+$/i', $addonSlug) !== 1) {
+            return new WP_Error(
+                'invalid_addon_slug',
+                'addon_slug must contain only letters, numbers, hyphens, and underscores.',
+                ['status' => 400]
+            );
+        }
+
         if (strtolower($addonSlug) === 'gravityformsuserregistration'
             && ! apply_filters('gds-mcp/allow_user_registration_feeds', false)) {
             return new WP_Error(
@@ -58,14 +133,16 @@ final class FeedGuard
      */
     public static function sealMeta(array $meta, string $addonSlug): array
     {
+        $addonSlug = trim($addonSlug);
+
         return method_exists('GFAPI', 'encrypt_feed_meta')
             ? (array) \GFAPI::encrypt_feed_meta($meta, $addonSlug)
             : $meta;
     }
 
     /**
-     * Redact top-level add-on secrets, nested webhook auth headers, and URL
-     * credentials before returning a feed to the caller.
+     * Redact top-level add-on secrets, nested webhook auth headers/body values,
+     * heuristic secret keys, and URL credentials before returning a feed.
      *
      * @param  array<string, mixed>  $feed
      * @return array<string, mixed>
@@ -74,25 +151,51 @@ final class FeedGuard
     {
         $masked = [];
         if (isset($feed['meta']) && is_array($feed['meta'])) {
-            foreach (self::secretFields((string) ($feed['addon_slug'] ?? '')) as $key) {
-                if (isset($feed['meta'][$key]) && $feed['meta'][$key] !== '') {
+            $explicitKeys = array_flip(self::secretFields((string) ($feed['addon_slug'] ?? '')));
+
+            foreach ($feed['meta'] as $key => $value) {
+                $keyStr = (string) $key;
+
+                if ($keyStr === 'requestHeaders' && is_array($value)) {
+                    [$feed['meta'][$key], $headerMasked] = self::maskKeyValueRows($value);
+                    if ($headerMasked) {
+                        $masked[] = 'requestHeaders';
+                    }
+
+                    continue;
+                }
+
+                if ($keyStr === 'fieldValues' && is_array($value)) {
+                    [$feed['meta'][$key], $fieldMasked] = self::maskKeyValueRows($value);
+                    if ($fieldMasked) {
+                        $masked[] = 'fieldValues';
+                    }
+
+                    continue;
+                }
+
+                if ($keyStr === 'requestURL' && is_string($value) && $value !== '') {
+                    $redacted = self::redactUrlSecrets($value);
+                    if ($redacted !== $value) {
+                        $feed['meta'][$key] = $redacted;
+                        $masked[] = 'requestURL';
+                    }
+
+                    continue;
+                }
+
+                if ((isset($explicitKeys[$keyStr]) || self::isHeuristicSecretKey($keyStr)) && $value !== '' && $value !== null && ! is_array($value)) {
                     $feed['meta'][$key] = self::MASK;
-                    $masked[] = $key;
-                }
-            }
+                    $masked[] = $keyStr;
 
-            if (isset($feed['meta']['requestHeaders']) && is_array($feed['meta']['requestHeaders'])) {
-                [$feed['meta']['requestHeaders'], $headerMasked] = self::maskHeaders($feed['meta']['requestHeaders']);
-                if ($headerMasked) {
-                    $masked[] = 'requestHeaders';
+                    continue;
                 }
-            }
 
-            if (isset($feed['meta']['requestURL']) && is_string($feed['meta']['requestURL']) && $feed['meta']['requestURL'] !== '') {
-                $redacted = self::redactUrlSecrets($feed['meta']['requestURL']);
-                if ($redacted !== $feed['meta']['requestURL']) {
-                    $feed['meta']['requestURL'] = $redacted;
-                    $masked[] = 'requestURL';
+                if (is_array($value)) {
+                    [$feed['meta'][$key], $nestedMasked] = self::maskNested($value);
+                    if ($nestedMasked) {
+                        $masked[] = $keyStr;
+                    }
                 }
             }
         }
@@ -103,7 +206,8 @@ final class FeedGuard
 
     /**
      * Merge incoming update meta into existing stored meta while preserving any
-     * top-level secret, webhook auth header, or redacted URL sent back masked.
+     * top-level secret, nested secret, webhook auth header/fieldValue, or
+     * redacted URL sent back masked.
      *
      * @param  array<string, mixed>  $existing
      * @param  array<string, mixed>  $incoming
@@ -111,16 +215,28 @@ final class FeedGuard
      */
     public static function mergeMeta(array $existing, array $incoming, string $addonSlug = ''): array
     {
-        if (isset($incoming['requestHeaders']) && is_array($incoming['requestHeaders'])
-            && isset($existing['requestHeaders']) && is_array($existing['requestHeaders'])) {
-            $incoming['requestHeaders'] = self::restoreMaskedHeaders($existing['requestHeaders'], $incoming['requestHeaders']);
+        $addonSlug = trim($addonSlug);
+
+        foreach (['requestHeaders', 'fieldValues'] as $rowKey) {
+            if (isset($incoming[$rowKey]) && is_array($incoming[$rowKey])
+                && isset($existing[$rowKey]) && is_array($existing[$rowKey])) {
+                $incoming[$rowKey] = self::restoreMaskedKeyValueRows($existing[$rowKey], $incoming[$rowKey]);
+            }
         }
 
         if (isset($incoming['requestURL']) && is_string($incoming['requestURL'])
             && str_contains($incoming['requestURL'], self::MASK)
-            && isset($existing['requestURL']) && is_string($existing['requestURL'])
-            && $incoming['requestURL'] === self::redactUrlSecrets($existing['requestURL'])) {
-            $incoming['requestURL'] = $existing['requestURL'];
+            && isset($existing['requestURL']) && is_string($existing['requestURL'])) {
+            $incoming['requestURL'] = self::restoreUrlSecrets($existing['requestURL'], $incoming['requestURL']);
+        }
+
+        foreach ($incoming as $key => $value) {
+            if (in_array((string) $key, ['requestHeaders', 'fieldValues'], true)) {
+                continue;
+            }
+            if (is_array($value) && isset($existing[$key]) && is_array($existing[$key])) {
+                $incoming[$key] = self::restoreNestedMasks($existing[$key], $value);
+            }
         }
 
         return array_merge($existing, self::stripMasks($incoming, $addonSlug));
@@ -128,29 +244,44 @@ final class FeedGuard
 
     /**
      * Remove placeholder mask values from secret fields (and webhook auth
-     * headers) so a masked secret is never stored verbatim, without altering
-     * ordinary non-secret fields.
+     * headers/fieldValues) so a masked secret is never stored verbatim, without
+     * altering ordinary non-secret fields.
      *
      * @param  array<string, mixed>  $meta
      * @return array<string, mixed>
      */
     public static function stripMasks(array $meta, string $addonSlug = ''): array
     {
+        $addonSlug = trim($addonSlug);
         $secretKeys = $addonSlug !== '' ? array_flip(self::secretFields($addonSlug)) : null;
         $filtered = [];
+
         foreach ($meta as $key => $value) {
-            $isSecretKey = $secretKeys === null || isset($secretKeys[(string) $key]);
+            $keyStr = (string) $key;
+            $isSecretKey = $secretKeys === null || isset($secretKeys[$keyStr]) || self::isHeuristicSecretKey($keyStr);
+
             if ($isSecretKey && $value === self::MASK) {
                 continue;
             }
-            $filtered[$key] = $value;
-        }
-        if (isset($filtered['requestHeaders']) && is_array($filtered['requestHeaders'])) {
-            foreach ($filtered['requestHeaders'] as $i => $row) {
-                if (is_array($row) && ($row['value'] ?? null) === self::MASK) {
-                    $filtered['requestHeaders'][$i]['value'] = '';
+
+            if (in_array($keyStr, ['requestHeaders', 'fieldValues'], true) && is_array($value)) {
+                foreach ($value as $i => $row) {
+                    if (is_array($row) && ($row['value'] ?? null) === self::MASK) {
+                        $value[$i]['value'] = '';
+                    }
                 }
+                $filtered[$key] = $value;
+
+                continue;
             }
+
+            if (is_array($value)) {
+                $filtered[$key] = self::stripNestedMasks($value);
+
+                continue;
+            }
+
+            $filtered[$key] = $value;
         }
 
         return $filtered;
@@ -163,6 +294,7 @@ final class FeedGuard
      */
     private static function secretFields(string $addonSlug): array
     {
+        $addonSlug = trim($addonSlug);
         $fields = [];
         if (! class_exists('GFAddOn') && class_exists('GFCommon')) {
             require_once \GFCommon::get_base_path().'/includes/addon/class-gf-addon.php';
@@ -183,25 +315,36 @@ final class FeedGuard
         return array_values(array_unique(array_map('strval', $fields)));
     }
 
+    private static function isHeuristicSecretKey(string $key): bool
+    {
+        return $key !== '' && preg_match(self::SECRET_KEY_PATTERN, $key) === 1;
+    }
+
     /**
-     * @param  array<int|string, mixed>  $headers
+     * Recursively mask values whose associative key looks like a secret.
+     *
+     * @param  array<int|string, mixed>  $data
      * @return array{0: array<int|string, mixed>, 1: bool}
      */
-    private static function maskHeaders(array $headers): array
+    private static function maskNested(array $data): array
     {
         $changed = false;
-        foreach ($headers as $i => $row) {
-            if (! is_array($row) || ! isset($row['value']) || $row['value'] === '') {
+        foreach ($data as $key => $value) {
+            if (is_string($key) && self::isHeuristicSecretKey($key) && $value !== '' && $value !== null && ! is_array($value)) {
+                $data[$key] = self::MASK;
+                $changed = true;
+
                 continue;
             }
-            $name = self::headerName($row);
-            if ($name !== '' && preg_match(self::SECRET_HEADER_PATTERN, $name) === 1) {
-                $headers[$i]['value'] = self::MASK;
-                $changed = true;
+            if (is_array($value)) {
+                [$data[$key], $childChanged] = self::maskNested($value);
+                if ($childChanged) {
+                    $changed = true;
+                }
             }
         }
 
-        return [$headers, $changed];
+        return [$data, $changed];
     }
 
     /**
@@ -209,16 +352,92 @@ final class FeedGuard
      * @param  array<int|string, mixed>  $incoming
      * @return array<int|string, mixed>
      */
-    private static function restoreMaskedHeaders(array $existing, array $incoming): array
+    private static function restoreNestedMasks(array $existing, array $incoming): array
     {
+        foreach ($incoming as $key => $value) {
+            if ($value === self::MASK && is_string($key) && self::isHeuristicSecretKey($key) && array_key_exists($key, $existing)) {
+                $incoming[$key] = $existing[$key];
+
+                continue;
+            }
+            if (is_array($value) && isset($existing[$key]) && is_array($existing[$key])) {
+                $incoming[$key] = self::restoreNestedMasks($existing[$key], $value);
+            }
+        }
+
+        return $incoming;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $data
+     * @return array<int|string, mixed>
+     */
+    private static function stripNestedMasks(array $data): array
+    {
+        $out = [];
+        foreach ($data as $key => $value) {
+            if (is_string($key) && self::isHeuristicSecretKey($key) && $value === self::MASK) {
+                continue;
+            }
+            $out[$key] = is_array($value) ? self::stripNestedMasks($value) : $value;
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $rows
+     * @return array{0: array<int|string, mixed>, 1: bool}
+     */
+    private static function maskKeyValueRows(array $rows): array
+    {
+        $changed = false;
+        foreach ($rows as $i => $row) {
+            if (! is_array($row) || ! isset($row['value']) || $row['value'] === '') {
+                continue;
+            }
+            $name = self::headerName($row);
+            if ($name !== '' && (preg_match(self::SECRET_HEADER_PATTERN, $name) === 1 || self::isHeuristicSecretKey($name))) {
+                $rows[$i]['value'] = self::MASK;
+                $changed = true;
+            }
+        }
+
+        return [$rows, $changed];
+    }
+
+    /**
+     * Match masked header/fieldValue rows by case-insensitive key name rather
+     * than positional index so reordering or adding/removing rows never wipes
+     * stored secrets.
+     *
+     * @param  array<int|string, mixed>  $existing
+     * @param  array<int|string, mixed>  $incoming
+     * @return array<int|string, mixed>
+     */
+    private static function restoreMaskedKeyValueRows(array $existing, array $incoming): array
+    {
+        $byName = [];
+        foreach ($existing as $row) {
+            if (! is_array($row) || ! isset($row['value'])) {
+                continue;
+            }
+            $name = strtolower(trim(self::headerName($row)));
+            if ($name !== '') {
+                $byName[$name][] = $row['value'];
+            }
+        }
+
         foreach ($incoming as $i => $row) {
             if (! is_array($row) || ($row['value'] ?? null) !== self::MASK) {
                 continue;
             }
-            $prev = $existing[$i] ?? null;
-            $incoming[$i]['value'] = is_array($prev) && isset($prev['value']) && self::headerName($prev) === self::headerName($row)
-                ? $prev['value']
-                : '';
+            $name = strtolower(trim(self::headerName($row)));
+            if ($name !== '' && ! empty($byName[$name])) {
+                $incoming[$i]['value'] = array_shift($byName[$name]);
+            } else {
+                $incoming[$i]['value'] = '';
+            }
         }
 
         return $incoming;
@@ -232,6 +451,60 @@ final class FeedGuard
         $key = (string) ($row['key'] ?? '');
 
         return $key === 'gf_custom' ? (string) ($row['custom_key'] ?? '') : $key;
+    }
+
+    /**
+     * Restore masked userinfo and query parameter secrets when a caller edits
+     * part of a webhook requestURL without changing the masked secret pieces.
+     */
+    private static function restoreUrlSecrets(string $existingUrl, string $incomingUrl): string
+    {
+        if ($incomingUrl === self::redactUrlSecrets($existingUrl)) {
+            return $existingUrl;
+        }
+
+        $old = wp_parse_url($existingUrl);
+        $new = wp_parse_url($incomingUrl);
+        if (! is_array($old) || ! is_array($new)) {
+            return $incomingUrl;
+        }
+
+        $user = $new['user'] ?? null;
+        $pass = $new['pass'] ?? null;
+        if ($user === self::MASK) {
+            $user = $old['user'] ?? null;
+        }
+        if ($pass === self::MASK) {
+            $pass = $old['pass'] ?? null;
+        }
+
+        $query = $new['query'] ?? null;
+        if (is_string($query) && $query !== '' && str_contains($query, self::MASK)) {
+            parse_str((string) ($old['query'] ?? ''), $oldParams);
+            parse_str($query, $newParams);
+            foreach ($newParams as $k => $v) {
+                if ($v === self::MASK) {
+                    if (array_key_exists($k, $oldParams)) {
+                        $newParams[$k] = $oldParams[$k];
+                    } else {
+                        unset($newParams[$k]);
+                    }
+                }
+            }
+            $query = http_build_query($newParams, '', '&', PHP_QUERY_RFC3986);
+        }
+
+        $out = isset($new['scheme']) ? $new['scheme'].'://' : '';
+        if ($user !== null) {
+            $out .= $user.($pass !== null ? ':'.$pass : '').'@';
+        }
+
+        return $out
+            .($new['host'] ?? '')
+            .(isset($new['port']) ? ':'.$new['port'] : '')
+            .($new['path'] ?? '')
+            .(is_string($query) && $query !== '' ? '?'.$query : '')
+            .(isset($new['fragment']) ? '#'.$new['fragment'] : '');
     }
 
     private static function redactUrlSecrets(string $url): string

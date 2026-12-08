@@ -398,7 +398,6 @@ final class Grants
         );
 
         wp_cache_delete($option, 'options');
-        wp_cache_delete('alloptions', 'options');
 
         return $rows === 1;
     }
@@ -440,7 +439,7 @@ final class Grants
     /**
      * @return array{user: int, grant_id: string, grant: array<string, mixed>}|null
      */
-    public static function readRefreshToken(string $token): ?array
+    public static function readRefreshToken(string $token, bool $checkCapability = true): ?array
     {
         $hash = self::hash($token);
         $payload = get_option(self::REFRESH_PREFIX.$hash);
@@ -451,7 +450,7 @@ final class Grants
         $grant = self::get((int) $payload['user'], (string) $payload['grant']);
         if ($grant === null
             || ! in_array($hash, self::refreshHashes($grant), true)
-            || ! self::mayConnect((int) $payload['user'])) {
+            || ($checkCapability && ! self::mayConnect((int) $payload['user']))) {
             return null;
         }
 

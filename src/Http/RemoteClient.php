@@ -71,7 +71,7 @@ final class RemoteClient
 
     private static function isAbilitiesRoute(string $route): bool
     {
-        $route = untrailingslashit($route);
+        $route = strtolower(untrailingslashit($route));
 
         return $route === '/wp-abilities' || str_starts_with($route, '/wp-abilities/');
     }

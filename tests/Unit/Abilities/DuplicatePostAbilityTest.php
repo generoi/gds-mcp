@@ -169,12 +169,23 @@ class DuplicatePostAbilityTest extends WP_UnitTestCase
         }
         $model = PLL()->model;
         $model->clean_languages_cache();
+        if (! $model->get_language('en')) {
+            $model->add_language(['name' => 'English', 'slug' => 'en', 'locale' => 'en_US', 'term_group' => 0]);
+        }
         if (! $model->get_language('fi')) {
             $model->add_language(['name' => 'Finnish', 'slug' => 'fi', 'locale' => 'fi', 'term_group' => 1]);
-            $model->clean_languages_cache();
         }
+        $model->clean_languages_cache();
+
+        $enTag = wp_insert_term('news', 'post_tag');
+        $fiTag = wp_insert_term('uutiset', 'post_tag');
+        pll_set_term_language($enTag['term_id'], 'en');
+        pll_set_term_language($fiTag['term_id'], 'fi');
+        pll_save_term_translations(['en' => $enTag['term_id'], 'fi' => $fiTag['term_id']]);
+
         $sourceId = self::factory()->post->create();
-        wp_set_object_terms($sourceId, ['news'], 'post_tag');
+        pll_set_post_language($sourceId, 'en');
+        wp_set_object_terms($sourceId, [$enTag['term_id']], 'post_tag');
         // Polylang picks terms in the language the post has at that moment.
         $languageWhenTagged = null;
         add_action('set_object_terms', function ($objectId, $terms, $ttIds, $taxonomy) use ($sourceId, &$languageWhenTagged) {
@@ -183,9 +194,10 @@ class DuplicatePostAbilityTest extends WP_UnitTestCase
             }
         }, 10, 4);
 
-        (new DuplicatePostAbility)->execute(['id' => $sourceId, 'lang' => 'fi']);
+        $result = (new DuplicatePostAbility)->execute(['id' => $sourceId, 'lang' => 'fi']);
 
         $this->assertSame('fi', $languageWhenTagged);
+        $this->assertSame([$fiTag['term_id']], wp_get_object_terms($result['id'], 'post_tag', ['fields' => 'ids']));
     }
 
     public function test_unknown_language_is_refused_before_anything_is_created(): void

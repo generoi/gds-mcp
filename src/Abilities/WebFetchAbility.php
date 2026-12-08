@@ -176,7 +176,7 @@ final class WebFetchAbility
      * either on the user/site trusted-host list or accepted by WordPress's
      * wp_validate_redirect() trust boundary.
      */
-    private static function isAutoTrustedUrl(string $url, string $host): bool
+    public static function isAutoTrustedUrl(string $url, string $host): bool
     {
         if (self::isHostTrusted($host)) {
             return true;
@@ -295,6 +295,7 @@ final class WebFetchAbility
         if (! $host) {
             return new WP_Error('invalid_host', 'URL has no host component.');
         }
+        $host = strtolower($host);
 
         // A literal IP is refused here with a clear code; hostnames are
         // resolved and checked, on every redirect too, by PublicUrlGuard.
@@ -424,8 +425,8 @@ final class WebFetchAbility
         }
 
         $truncated = false;
-        if (strlen($content) > $maxLength) {
-            $content = substr($content, 0, $maxLength);
+        if (mb_strlen($content, 'UTF-8') > $maxLength) {
+            $content = mb_substr($content, 0, $maxLength, 'UTF-8');
             $truncated = true;
         }
 
@@ -546,8 +547,35 @@ final class WebFetchAbility
         if (strlen($xpathExpr) > 1000) {
             return new WP_Error('xpath_too_long', 'XPath expression exceeds 1000 chars; tighten the selector.');
         }
-        if (preg_match('#//\.//.*//\.//#', $xpathExpr)) {
-            return new WP_Error('xpath_pathological', 'XPath uses stacked descendant axes that can DoS the evaluator; rewrite the selector.');
+
+        // Strip string literals before analysing axes and predicate nesting so
+        // URLs or text inside quotes (e.g. contains(@href, 'https://...')) are
+        // not miscounted as descendant axes or predicates.
+        $unquoted = preg_replace('/\'[^\']*\'|"[^"]*"/', '', $xpathExpr) ?? $xpathExpr;
+        $descendantShort = substr_count($unquoted, '//');
+        $axisCount = (int) preg_match_all(
+            '/\b(?:descendant(?:-or-self)?|ancestor(?:-or-self)?|following(?:-sibling)?|preceding(?:-sibling)?)\s*::/i',
+            $unquoted
+        );
+        if (preg_match('#//\.//.*//\.//#', $unquoted) || $descendantShort > 3 || ($descendantShort + $axisCount) > 3) {
+            return new WP_Error('xpath_pathological', 'XPath uses stacked descendant or traversal axes that can DoS the evaluator; rewrite the selector.');
+        }
+
+        $depth = 0;
+        $maxDepth = 0;
+        $len = strlen($unquoted);
+        for ($i = 0; $i < $len; $i++) {
+            if ($unquoted[$i] === '[') {
+                $depth++;
+                if ($depth > $maxDepth) {
+                    $maxDepth = $depth;
+                }
+            } elseif ($unquoted[$i] === ']' && $depth > 0) {
+                $depth--;
+            }
+        }
+        if ($maxDepth > 2) {
+            return new WP_Error('xpath_pathological', 'XPath predicate nesting exceeds safe depth; simplify the selector.');
         }
 
         $dom = new \DOMDocument;

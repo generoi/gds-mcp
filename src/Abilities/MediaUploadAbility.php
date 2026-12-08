@@ -14,6 +14,13 @@ final class MediaUploadAbility
 
     private const MAX_BASE64_BYTES = 10 * 1024 * 1024; // 10 MB decoded
 
+    /**
+     * Active web extensions stripped from MCP media uploads by default so
+     * unfiltered_html users cannot accidentally store same-origin executable
+     * documents (XSS) without opting in via filter.
+     */
+    private const DISALLOWED_WEB_EXTENSIONS = ['htm', 'html', 'js', 'mjs', 'svg', 'svgz', 'xml', 'xhtml', 'swf'];
+
     public static function register(): void
     {
         HelpAbility::registerAbility('gds/media-upload', [
@@ -99,11 +106,7 @@ final class MediaUploadAbility
         }
 
         $host = strtolower((string) wp_parse_url($url, PHP_URL_HOST));
-        if ($host !== '' && WebFetchAbility::isHostTrusted($host)) {
-            return false;
-        }
-
-        if (function_exists('wp_validate_redirect') && wp_validate_redirect($url, '') === $url) {
+        if ($host !== '' && WebFetchAbility::isAutoTrustedUrl($url, $host)) {
             return false;
         }
 
@@ -170,13 +173,16 @@ final class MediaUploadAbility
         }
 
         $maxBytes = wp_max_upload_size() ?: 50 * 1024 * 1024;
-        $tmpFile = self::downloadToTempFile($url, $maxBytes, $allowlist);
+        $tmpFile = self::downloadToTempFile($url, $host, $maxBytes, $allowlist);
         if (is_wp_error($tmpFile)) {
             return $tmpFile;
         }
 
         // Derive filename from URL if not provided.
-        $filename = $input['filename'] ?? basename((string) wp_parse_url($url, PHP_URL_PATH)) ?: 'download';
+        $providedFilename = trim((string) ($input['filename'] ?? ''));
+        $filename = $providedFilename !== ''
+            ? $providedFilename
+            : (basename((string) wp_parse_url($url, PHP_URL_PATH)) ?: 'download');
         $filename = self::withExtension(sanitize_file_name($filename), $tmpFile);
 
         return $this->sideloadAndRespond($tmpFile, $filename, $input);
@@ -216,12 +222,19 @@ final class MediaUploadAbility
      *
      * @param  array<int|string, mixed>|null  $allowlist
      */
-    private static function downloadToTempFile(string $url, int $maxBytes, ?array $allowlist): string|WP_Error
+    private static function downloadToTempFile(string $url, string $host, int $maxBytes, ?array $allowlist): string|WP_Error
     {
         $tmpFile = wp_tempnam($url);
-        $beforeHop = $allowlist === null ? null : static function (string $hopUrl) use ($allowlist): void {
-            $hopHost = (string) wp_parse_url($hopUrl, PHP_URL_HOST);
-            if (! WebFetchAbility::hostMatchesAllowlist($hopHost, $allowlist)) {
+        // Mirror WebFetchAbility: when no explicit allowlist is set but the
+        // initial URL was auto-trusted (so gds-assistant skipped approval),
+        // keep every redirect hop inside the same auto-trusted boundary.
+        $initialAutoTrusted = $allowlist === null && WebFetchAbility::isAutoTrustedUrl($url, $host);
+        $beforeHop = ($allowlist === null && ! $initialAutoTrusted) ? null : static function (string $hopUrl) use ($allowlist, $initialAutoTrusted, $host): void {
+            $hopHost = strtolower((string) wp_parse_url($hopUrl, PHP_URL_HOST));
+            if ($allowlist !== null && ! WebFetchAbility::hostMatchesAllowlist($hopHost, $allowlist)) {
+                throw new RequestsException(sprintf('Host "%s" is not in the media-upload allowlist.', $hopHost), 'gds_mcp_host_not_allowed');
+            }
+            if ($initialAutoTrusted && $hopHost !== $host && ! WebFetchAbility::isAutoTrustedUrl($hopUrl, $hopHost)) {
                 throw new RequestsException(sprintf('Host "%s" is not in the media-upload allowlist.', $hopHost), 'gds_mcp_host_not_allowed');
             }
         };
@@ -229,6 +242,7 @@ final class MediaUploadAbility
         $response = PublicUrlGuard::guard(
             fn () => wp_safe_remote_get($url, [
                 'timeout' => 30,
+                'redirection' => 3,
                 'stream' => true,
                 'filename' => $tmpFile,
                 'limit_response_size' => $maxBytes + 1,
@@ -250,8 +264,9 @@ final class MediaUploadAbility
             @unlink($tmpFile);
 
             return new WP_Error(
-                'http_404',
-                trim((string) wp_remote_retrieve_response_message($response)) ?: sprintf('HTTP %d', $status)
+                sprintf('http_%d', $status),
+                trim((string) wp_remote_retrieve_response_message($response)) ?: sprintf('HTTP %d', $status),
+                ['status' => $status]
             );
         }
 
@@ -265,6 +280,35 @@ final class MediaUploadAbility
         }
 
         return $tmpFile;
+    }
+
+    /**
+     * Filter MIME types allowed during MCP media uploads.
+     *
+     * Strips active web types (HTML, JS, SVG, XML, SWF) unless explicitly
+     * opted in via `gds-mcp/media_upload_allow_active_web_types`.
+     *
+     * @param  array<string, string>  $mimes
+     * @return array<string, string>
+     */
+    public static function filterAllowedMimes(array $mimes): array
+    {
+        if (apply_filters('gds-mcp/media_upload_allow_active_web_types', false)) {
+            return $mimes;
+        }
+
+        $filtered = [];
+        foreach ($mimes as $extKey => $mime) {
+            $exts = array_values(array_filter(
+                explode('|', (string) $extKey),
+                static fn (string $ext): bool => ! in_array(strtolower($ext), self::DISALLOWED_WEB_EXTENSIONS, true)
+            ));
+            if ($exts !== []) {
+                $filtered[implode('|', $exts)] = $mime;
+            }
+        }
+
+        return $filtered;
     }
 
     /**
@@ -283,7 +327,7 @@ final class MediaUploadAbility
             return $filename;
         }
 
-        foreach (wp_get_mime_types() as $extensions => $type) {
+        foreach (self::filterAllowedMimes(get_allowed_mime_types()) as $extensions => $type) {
             if ($type === $mime) {
                 return $filename.'.'.explode('|', $extensions)[0];
             }
@@ -312,11 +356,13 @@ final class MediaUploadAbility
 
         // Reject oversized base64 before allocating the decode buffer.
         // Base64 encodes 3 bytes as 4 chars, so decoded size ≈ strlen * 3/4.
-        $maxBase64Len = (int) ceil(self::MAX_BASE64_BYTES * 4 / 3) + 4;
+        $siteMax = wp_max_upload_size();
+        $maxBytes = $siteMax > 0 ? min(self::MAX_BASE64_BYTES, $siteMax) : self::MAX_BASE64_BYTES;
+        $maxBase64Len = (int) ceil($maxBytes * 4 / 3) + 4;
         if (strlen($base64) > $maxBase64Len) {
             return new WP_Error('file_too_large', sprintf(
                 'File exceeds maximum size of %d MB. Use the "url" parameter for large files.',
-                self::MAX_BASE64_BYTES / 1024 / 1024
+                max(1, (int) round($maxBytes / 1024 / 1024))
             ));
         }
 
@@ -325,10 +371,10 @@ final class MediaUploadAbility
             return new WP_Error('invalid_base64', 'The base64 data is not valid.');
         }
 
-        if (strlen($decoded) > self::MAX_BASE64_BYTES) {
+        if (strlen($decoded) > $maxBytes) {
             return new WP_Error('file_too_large', sprintf(
                 'File exceeds maximum size of %d MB. Use the "url" parameter for large files.',
-                self::MAX_BASE64_BYTES / 1024 / 1024
+                max(1, (int) round($maxBytes / 1024 / 1024))
             ));
         }
 
@@ -354,6 +400,7 @@ final class MediaUploadAbility
             'tmp_name' => $tmpFile,
         ];
 
+        add_filter('upload_mimes', [self::class, 'filterAllowedMimes'], PHP_INT_MAX);
         try {
             $attachmentId = media_handle_sideload($fileArray, $postParent);
             if (is_wp_error($attachmentId)) {
@@ -382,6 +429,7 @@ final class MediaUploadAbility
             // and without MEDIA_TRASH a trashed attachment is in no list.
             return $this->reversible($result, 'delete-attachment', ['id' => $attachmentId], 'Delete the uploaded file');
         } finally {
+            remove_filter('upload_mimes', [self::class, 'filterAllowedMimes'], PHP_INT_MAX);
             // media_handle_sideload moves the temp file on success, so this is
             // a no-op then. On failure or any unhandled exception this catches
             // the leak. file_exists check skips the @-error for the common

@@ -518,8 +518,8 @@ final class PatchBlockAbility
         } else {
             // Insert before/after the target block as a sibling
             $insertedAt = null;
-            $inserted = self::insertSibling($blocks, $blockName, $occurrence, $searchDepth, 0, $matchCount, $newBlocks, $position, $insertedAt);
-            if ($inserted) {
+            $inserted = self::insertSibling($blocks, $blockName, $occurrence, $searchDepth, 0, $matchCount, $newBlocks, $position, $insertedAt, $error);
+            if ($inserted && $error === null) {
                 $modifiedCount = 1;
             }
         }
@@ -546,6 +546,7 @@ final class PatchBlockAbility
         array $newBlocks,
         string $position,
         ?int &$insertedAt,
+        ?WP_Error &$error = null,
     ): bool {
         for ($i = 0; $i < count($blocks); $i++) {
             if (($blocks[$i]['blockName'] ?? null) === $targetName) {
@@ -559,14 +560,24 @@ final class PatchBlockAbility
             }
 
             if (! empty($blocks[$i]['innerBlocks']) && $currentDepth + 1 < $maxDepth) {
-                if (self::insertSibling($blocks[$i]['innerBlocks'], $targetName, $occurrence, $maxDepth, $currentDepth + 1, $matchCount, $newBlocks, $position, $insertedAt)) {
+                if (self::insertSibling($blocks[$i]['innerBlocks'], $targetName, $occurrence, $maxDepth, $currentDepth + 1, $matchCount, $newBlocks, $position, $insertedAt, $error)) {
                     // Only the direct parent's markup gains placeholders.
                     if ($insertedAt !== null) {
-                        self::spliceInnerContent($blocks[$i], $insertedAt, 0, count($newBlocks));
+                        $spliceError = self::spliceInnerContent($blocks[$i], $insertedAt, 0, count($newBlocks));
+                        if ($spliceError !== null) {
+                            array_splice($blocks[$i]['innerBlocks'], $insertedAt, count($newBlocks));
+                            $insertedAt = null;
+                            $error = $spliceError;
+
+                            return false;
+                        }
                         $insertedAt = null;
                     }
 
                     return true;
+                }
+                if ($error !== null) {
+                    return false;
                 }
             }
         }
@@ -588,7 +599,12 @@ final class PatchBlockAbility
     ): ?WP_Error {
         $matchCount = 0;
         $removedAt = [];
-        self::deleteBlocks($blocks, $blockName, $occurrence, $searchDepth, 0, $matchCount, $modifiedCount, $removedAt);
+        $error = null;
+        self::deleteBlocks($blocks, $blockName, $occurrence, $searchDepth, 0, $matchCount, $modifiedCount, $removedAt, $error);
+
+        if ($error !== null) {
+            return $error;
+        }
 
         if ($modifiedCount === 0) {
             return new WP_Error('block_not_found', "No '{$blockName}' block found to delete.");
@@ -614,6 +630,7 @@ final class PatchBlockAbility
         int &$matchCount,
         int &$deletedCount,
         array &$removedAt,
+        ?WP_Error &$error = null,
     ): bool {
         $i = 0;
         while ($i < count($blocks)) {
@@ -634,9 +651,17 @@ final class PatchBlockAbility
 
             if (! empty($blocks[$i]['innerBlocks']) && $currentDepth + 1 < $maxDepth) {
                 $childRemovedAt = [];
-                $done = self::deleteBlocks($blocks[$i]['innerBlocks'], $targetName, $occurrence, $maxDepth, $currentDepth + 1, $matchCount, $deletedCount, $childRemovedAt);
+                $done = self::deleteBlocks($blocks[$i]['innerBlocks'], $targetName, $occurrence, $maxDepth, $currentDepth + 1, $matchCount, $deletedCount, $childRemovedAt, $error);
+                if ($error !== null) {
+                    return true;
+                }
                 foreach ($childRemovedAt as $at) {
-                    self::spliceInnerContent($blocks[$i], $at, 1, 0);
+                    $spliceError = self::spliceInnerContent($blocks[$i], $at, 1, 0);
+                    if ($spliceError !== null) {
+                        $error = $spliceError;
+
+                        return true;
+                    }
                 }
 
                 if ($done) {
@@ -775,13 +800,27 @@ final class PatchBlockAbility
             $newValue = $removed ? null : $newAttrs[$key];
             $oldValue = $oldAttrs[$key] ?? null;
 
-            if ($removed) {
-                if (! is_string($oldValue)) {
-                    continue;
-                }
-            } elseif (! is_string($newValue) || $oldValue === $newValue) {
+            if (! $removed && $oldValue === $newValue) {
                 continue;
             }
+
+            $isBool = is_bool($removed ? $oldValue : $newValue);
+            if ($removed) {
+                if (! is_scalar($oldValue)) {
+                    if ($oldValue !== null) {
+                        $warnings[] = $unsynced($key, $selector, $htmlAttr, 'its non-scalar value cannot be synced automatically');
+                    }
+
+                    continue;
+                }
+            } elseif (! is_scalar($newValue)) {
+                $warnings[] = $unsynced($key, $selector, $htmlAttr, 'its non-scalar value cannot be synced automatically');
+
+                continue;
+            }
+
+            $oldStr = is_int($oldValue) || is_float($oldValue) || is_string($oldValue) ? (string) $oldValue : null;
+            $newStr = is_int($newValue) || is_float($newValue) || is_string($newValue) ? (string) $newValue : null;
 
             // The selector is typically a simple tag name (a, img, div) or class (.wp-block-button__link)
             // WP_HTML_Tag_Processor::next_tag() accepts tag name or class queries.
@@ -804,13 +843,23 @@ final class PatchBlockAbility
                 $chunkChanged = false;
                 while ($processor->next_tag($query)) {
                     $current = $processor->get_attribute($htmlAttr);
-                    if ($removed) {
-                        if ($current === $oldValue) {
+                    if ($isBool) {
+                        if ($removed || $newValue === false) {
+                            if ($current !== null) {
+                                $processor->remove_attribute($htmlAttr);
+                                $chunkChanged = true;
+                            }
+                        } elseif ($newValue === true) {
+                            $processor->set_attribute($htmlAttr, true);
+                            $chunkChanged = true;
+                        }
+                    } elseif ($removed) {
+                        if ($current === $oldStr) {
                             $processor->remove_attribute($htmlAttr);
                             $chunkChanged = true;
                         }
-                    } elseif ($current === $oldValue || ($oldValue === null && $current !== null)) {
-                        $processor->set_attribute($htmlAttr, $newValue);
+                    } elseif ($newStr !== null && ($current === $oldStr || ($oldStr === null && $current !== null))) {
+                        $processor->set_attribute($htmlAttr, $newStr);
                         $chunkChanged = true;
                     }
                 }
@@ -849,8 +898,14 @@ final class PatchBlockAbility
      */
     private static function syncClassNameToInnerHtml(array &$block, array $oldAttrs): void
     {
-        $old = preg_split('/\s+/', trim((string) ($oldAttrs['className'] ?? '')), -1, PREG_SPLIT_NO_EMPTY);
-        $new = preg_split('/\s+/', trim((string) ($block['attrs']['className'] ?? '')), -1, PREG_SPLIT_NO_EMPTY);
+        $oldRaw = $oldAttrs['className'] ?? '';
+        $newRaw = $block['attrs']['className'] ?? '';
+        if (! is_string($oldRaw) || ! is_string($newRaw)) {
+            return;
+        }
+
+        $old = preg_split('/\s+/', trim($oldRaw), -1, PREG_SPLIT_NO_EMPTY);
+        $new = preg_split('/\s+/', trim($newRaw), -1, PREG_SPLIT_NO_EMPTY);
         if ($old === $new) {
             return;
         }

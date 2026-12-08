@@ -249,6 +249,14 @@ final class ReplaceContentAbility
         }
 
         // ── Plan pass: count + render new content per post, write nothing.
+        $intIds = array_values(array_unique(array_filter(
+            array_map(static fn (mixed $rawId): int => is_numeric($rawId) ? (int) $rawId : 0, $rawIds),
+            static fn (int $id): bool => $id > 0
+        )));
+        if ($intIds !== []) {
+            _prime_post_caches($intIds, false, false);
+        }
+
         $plans = [];
         $perPost = [];
         $samples = [];
