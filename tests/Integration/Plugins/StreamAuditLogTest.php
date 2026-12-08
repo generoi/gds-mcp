@@ -37,7 +37,7 @@ class StreamAuditLogTest extends AbilityTestCase
     {
         $secretToken = 'TOP-SECRET-PII-'.uniqid();
         $created = $this->assertAbilitySuccess('gds/content-create', [
-            'post_type' => 'post',
+            'type' => 'post',
             'title' => 'Stream Audit Write Test',
             'content' => sprintf('<!-- wp:paragraph --><p>%s</p><!-- /wp:paragraph -->', $secretToken),
             'status' => 'draft',
@@ -61,7 +61,7 @@ class StreamAuditLogTest extends AbilityTestCase
         $this->assertSame(AuditLog::ACTION_WRITE, $record->action);
         $this->assertSame($postId, (int) $record->object_id);
         $this->assertSame(
-            'Executed gds/content-create (args: content, post_type, status, title)',
+            'Executed gds/content-create (args: content, status, title, type)',
             $record->summary
         );
         $this->assertStringNotContainsString($secretToken, $record->summary);
