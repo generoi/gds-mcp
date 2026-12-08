@@ -25,7 +25,7 @@ final class QueryActivityLogAbility
                     ],
                     'connector' => [
                         'type' => 'string',
-                        'description' => 'Filter by connector (e.g. posts, comments, media, users, plugins, widgets, menus, taxonomies, settings).',
+                        'description' => 'Filter by connector (e.g. gds_mcp, posts, comments, media, users, plugins, widgets, menus, taxonomies, settings).',
                     ],
                     'context' => [
                         'type' => 'string',

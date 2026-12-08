@@ -56,6 +56,10 @@ class Plugin
         // only when wp_abilities_api_init fires.
         Integrations\GravityForms\FeedGuard::register();
 
+        // Stream activity log: record executed MCP / Abilities tool calls when
+        // the Stream plugin is active.
+        Integrations\Stream\AuditLog::register();
+
         // Clear cached schemas when plugins change (abilities may differ)
         add_action('activated_plugin', [self::class, 'clearSchemaCache'], 10, 2);
         add_action('deactivated_plugin', [self::class, 'clearSchemaCache'], 10, 2);

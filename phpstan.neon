@@ -34,6 +34,8 @@ parameters:
         - '#Function update_field not found\.#'
         # Stream plugin
         - '#Function wp_stream_get_instance not found\.#'
+        - '#WP_Stream\\Connector#'
+        - '#GeneroWP\\MCP\\Integrations\\Stream\\McpAuditConnector#'
         # Safe Redirect Manager + Redirection plugin
         - '#Function srm_[a-z_]+ not found\.#'
         - '#Red_Item#'
@@ -66,3 +68,4 @@ parameters:
 
     excludePaths:
         - vendor/*
+        - src/Integrations/Stream/McpAuditConnector.php
