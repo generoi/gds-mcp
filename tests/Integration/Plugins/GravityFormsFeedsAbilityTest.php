@@ -221,6 +221,18 @@ class GravityFormsFeedsAbilityTest extends AbilityTestCase
 
         $this->assertAbilityError('gds/feeds-create', [
             'form_id' => $formId,
+            'addon_slug' => 'gravityformsuserregistration ',
+            'meta' => ['role' => 'administrator'],
+        ], 'forbidden_addon');
+
+        $this->assertAbilityError('gds/feeds-create', [
+            'form_id' => $formId,
+            'addon_slug' => 'bad slug/inject',
+            'meta' => ['feedName' => 'Bad'],
+        ], 'invalid_addon_slug');
+
+        $this->assertAbilityError('gds/feeds-create', [
+            'form_id' => $formId,
             'addon_slug' => 'gravityformswebhooks',
             'meta' => ['requestURL' => 'http://example.com/hook'],
         ], 'invalid_webhook_url');

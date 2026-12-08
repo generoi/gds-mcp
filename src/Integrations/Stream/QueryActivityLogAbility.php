@@ -114,7 +114,7 @@ final class QueryActivityLogAbility
         $args = [
             // Stream absint()s it, so a large negative would lift the cap.
             'records_per_page' => max(1, min((int) ($input['per_page'] ?? 20), 100)),
-            'paged' => $input['paged'] ?? 1,
+            'paged' => max(1, (int) ($input['paged'] ?? 1)),
         ];
 
         if (! empty($input['search'])) {
@@ -145,6 +145,14 @@ final class QueryActivityLogAbility
         $db = wp_stream_get_instance()->db;
         $records = $db->get_records($args);
         $total = $db->get_found_records_count();
+
+        $userIds = array_values(array_unique(array_filter(array_map(
+            static fn ($record): int => (int) ($record->user_id ?? 0),
+            $records
+        ))));
+        if ($userIds !== []) {
+            cache_users($userIds);
+        }
 
         $entries = array_map(function ($record) {
             $user = get_userdata($record->user_id);

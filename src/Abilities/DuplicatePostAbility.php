@@ -121,16 +121,22 @@ final class DuplicatePostAbility
         }
 
         // The language goes first, as in translations-create: Polylang
-        // assigns terms in the post's language.
+        // assigns terms in the post's language. Only remap taxonomy terms and
+        // primary-term meta when duplicating into a *different* language; a
+        // same-language duplicate keeps the source post's terms as-is.
+        $sourceLang = self::polylangAvailable() ? self::getPostLanguage($sourceId) : null;
+        $targetLang = null;
         if (self::polylangAvailable()) {
-            $lang = $input['lang'] ?? self::getPostLanguage($sourceId);
+            $lang = $input['lang'] ?? $sourceLang;
             if ($lang) {
-                pll_set_post_language($newId, $lang);
+                $targetLang = (string) $lang;
+                pll_set_post_language($newId, $targetLang);
             }
         }
+        $remapLang = ($targetLang !== null && $targetLang !== $sourceLang) ? $targetLang : null;
 
-        self::copyPostMeta($sourceId, $newId, duplicate: true);
-        self::copyPostTaxonomies($sourceId, $newId, $source->post_type);
+        self::copyPostMeta($sourceId, $newId, duplicate: true, targetLang: $remapLang);
+        self::copyPostTaxonomies($sourceId, $newId, $source->post_type, $remapLang);
 
         $thumbnail = get_post_thumbnail_id($sourceId);
         if ($thumbnail) {

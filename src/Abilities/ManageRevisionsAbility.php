@@ -106,6 +106,12 @@ final class ManageRevisionsAbility
             return $route;
         }
 
+        if (! $includeContent && ! isset($input['_fields'])) {
+            // Ask REST to skip rendering `content` (avoids running the_content
+            // across up to 100 revisions only to discard it).
+            $input['_fields'] = 'author,date,date_gmt,guid,id,modified,modified_gmt,parent,slug,title,excerpt,meta';
+        }
+
         $result = self::restResponseOrError(self::restGet($route, $input));
         if (is_wp_error($result) || $includeContent) {
             return $result;
@@ -151,7 +157,17 @@ final class ManageRevisionsAbility
             return new WP_Error('revision_not_found', 'Revision not found.');
         }
 
-        if (! current_user_can('edit_post', $revision->post_parent)) {
+        $parentId = (int) $revision->post_parent;
+        $parent = get_post($parentId);
+        if (! $parent) {
+            return new WP_Error('post_not_found', 'Parent post not found.');
+        }
+
+        if (! ContentPostTypes::allows($parent->post_type)) {
+            return new WP_Error('invalid_post_type', sprintf('Post type "%s" cannot be restored via revisions-restore.', $parent->post_type), ['status' => 403]);
+        }
+
+        if (! current_user_can('edit_post', $parentId)) {
             return new WP_Error('forbidden', 'You do not have permission to edit this post.', ['status' => 403]);
         }
 
@@ -160,7 +176,6 @@ final class ManageRevisionsAbility
         }
 
         // Capture the parent post's full state before the revision overwrites it.
-        $parentId = (int) $revision->post_parent;
         $before = Snapshot::postFields($parentId);
 
         $restoredId = wp_restore_post_revision($revisionId);

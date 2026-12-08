@@ -206,7 +206,7 @@ final class CreateTranslationAbility
         $translations[$language] = $newId;
         pll_save_post_translations($translations);
 
-        self::copyPostMeta($sourceId, $newId, duplicate: false);
+        self::copyPostMeta($sourceId, $newId, duplicate: false, targetLang: $language);
         self::copyPostTaxonomies($sourceId, $newId, $source->post_type, $language);
 
         $thumbnailId = (int) ($input['featured_media'] ?? get_post_thumbnail_id($sourceId));

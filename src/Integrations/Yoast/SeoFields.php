@@ -173,11 +173,16 @@ final class SeoFields
                 return $result;
             }
 
-            // Images are stored as both an attachment id and its URL.
+            // Images are stored as both an attachment id and its URL; clear
+            // Yoast's cached `{key}-meta` dimensions on posts so stale metadata
+            // does not linger after an image change or removal.
             if ($type === 'image') {
                 $urlKey = substr($key, 0, -3);
                 $stored[$key] = $result === '' ? '' : $result;
                 $stored[$urlKey] = $result === '' ? '' : (string) wp_get_attachment_url((int) $result);
+                if ($objectType === 'post') {
+                    $stored[$urlKey.'-meta'] = '';
+                }
 
                 continue;
             }
@@ -197,7 +202,9 @@ final class SeoFields
             if ($value === '') {
                 WPSEO_Meta::delete($key, $postId);
             } else {
-                WPSEO_Meta::set_value($key, $value, $postId);
+                // WPSEO_Meta::set_value() delegates to update_post_meta(), which
+                // unslashes its value, so re-slash to preserve backslashes.
+                WPSEO_Meta::set_value($key, wp_slash($value), $postId);
             }
         }
 

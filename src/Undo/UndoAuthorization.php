@@ -39,7 +39,7 @@ final class UndoAuthorization
 
         return match ($kind) {
             'restore-post', 'restore-post-content', 'restore-post-partial' => self::authorizePostEdit($kind, $data),
-            'untrash', 'trash', 'trash-translation', 'delete-attachment' => self::authorizePostDelete($data),
+            'untrash', 'trash', 'trash-translation', 'delete-attachment' => self::authorizePostDelete($kind, $data),
             'restore-menu-order', 'delete-menu-item', 'recreate-menu-item' => self::requireCap('edit_theme_options'),
             'restore-term', 'delete-term', 'recreate-term', 'restore-term-seo' => self::authorizeTerm($kind, $data),
             'restore-translation-link' => self::authorizeTranslationLink($data),
@@ -63,18 +63,36 @@ final class UndoAuthorization
             return self::denied();
         }
 
+        $typeObj = get_post_type_object($post->post_type);
         $targetStatus = $kind === 'restore-post'
             ? (string) ($data['post']['post_status'] ?? '')
             : (string) ($data['status'] ?? '');
         if (in_array($targetStatus, ['publish', 'private', 'future'], true) && $targetStatus !== $post->post_status) {
-            $typeObj = get_post_type_object($post->post_type);
             $publishCap = $typeObj ? (string) $typeObj->cap->publish_posts : 'publish_posts';
             if (! current_user_can($publishCap)) {
                 return self::denied();
             }
         }
 
-        if ($kind === 'restore-post-partial' && ! self::canEditAdvancedYoast(array_keys((array) ($data['meta_prev'] ?? [])), self::YOAST_ADVANCED_POST_META)) {
+        if ($kind === 'restore-post') {
+            $othersCap = $typeObj ? (string) $typeObj->cap->edit_others_posts : 'edit_others_posts';
+            if (array_key_exists('sticky', $data) && $data['sticky'] !== null && (bool) $data['sticky'] !== is_sticky($post->ID)) {
+                if (! current_user_can($othersCap)) {
+                    return self::denied();
+                }
+            }
+            if (isset($data['post']['post_author']) && (int) $data['post']['post_author'] !== (int) $post->post_author) {
+                if (! current_user_can($othersCap)) {
+                    return self::denied();
+                }
+            }
+            if (! self::canEditAdvancedYoast(array_keys((array) ($data['meta'] ?? [])), self::YOAST_ADVANCED_POST_META)) {
+                return self::denied();
+            }
+        }
+
+        $partialMetaKeys = array_keys((array) ($data['meta_prev'] ?? $data['metaPrev'] ?? []));
+        if ($kind === 'restore-post-partial' && ! self::canEditAdvancedYoast($partialMetaKeys, self::YOAST_ADVANCED_POST_META)) {
             return self::denied();
         }
 
@@ -84,14 +102,48 @@ final class UndoAuthorization
     /**
      * @param  array<string, mixed>  $data
      */
-    private static function authorizePostDelete(array $data): ?WP_Error
+    private static function authorizePostDelete(string $kind, array $data): ?WP_Error
     {
         $id = (int) ($data['id'] ?? 0);
-        if ($id <= 0 || ! get_post($id)) {
+        $post = $id > 0 ? get_post($id) : null;
+        if (! $post) {
             return self::requireCap('delete_posts');
         }
 
-        return current_user_can('delete_post', $id) ? null : self::denied();
+        if (! current_user_can('delete_post', $id)) {
+            return self::denied();
+        }
+
+        if ($kind === 'untrash') {
+            $readingOptions = array_intersect_key(
+                (array) ($data['options'] ?? []),
+                ['show_on_front' => true, 'page_on_front' => true, 'page_for_posts' => true]
+            );
+            if ($readingOptions !== [] && ! current_user_can('manage_options')) {
+                return self::denied();
+            }
+
+            $typeObj = get_post_type_object($post->post_type);
+            $targetStatus = (string) ($data['status'] ?? '');
+            if ($targetStatus === '') {
+                $targetStatus = (string) get_post_meta($id, '_wp_trash_meta_status', true);
+            }
+            if (in_array($targetStatus, ['publish', 'private', 'future'], true)) {
+                $publishCap = $typeObj ? (string) $typeObj->cap->publish_posts : 'publish_posts';
+                if (! current_user_can($publishCap)) {
+                    return self::denied();
+                }
+            }
+
+            if (isset($data['sticky_posts']) && ! is_sticky($id)) {
+                $othersCap = $typeObj ? (string) $typeObj->cap->edit_others_posts : 'edit_others_posts';
+                if (! current_user_can($othersCap)) {
+                    return self::denied();
+                }
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -108,7 +160,14 @@ final class UndoAuthorization
         $taxObj = $taxonomy !== '' ? get_taxonomy($taxonomy) : null;
 
         if ($kind === 'recreate-term') {
-            return self::requireCap($taxObj ? (string) $taxObj->cap->manage_terms : 'manage_categories');
+            if ($denied = self::requireCap($taxObj ? (string) $taxObj->cap->manage_terms : 'manage_categories')) {
+                return $denied;
+            }
+            if (! empty($data['menu_items']) && ! current_user_can('edit_theme_options')) {
+                return self::denied();
+            }
+
+            return null;
         }
 
         $metaCap = $kind === 'delete-term' ? 'delete_term' : 'edit_term';
@@ -135,13 +194,26 @@ final class UndoAuthorization
      */
     private static function authorizeTranslationLink(array $data): ?WP_Error
     {
-        $snapshot = TranslationLinkBeforeSnapshot::fromArray($data);
-        if ($snapshot->before === []) {
-            return self::requireCap('edit_posts');
+        if (! current_user_can('edit_posts')) {
+            return self::denied();
         }
 
+        $snapshot = TranslationLinkBeforeSnapshot::fromArray($data);
+        $ids = [];
         foreach ($snapshot->before as $row) {
-            if (get_post($row->id) && ! current_user_can('edit_post', $row->id)) {
+            if ($row->id > 0) {
+                $ids[$row->id] = true;
+            }
+            foreach ($row->group as $groupPostId) {
+                $groupPostId = (int) $groupPostId;
+                if ($groupPostId > 0) {
+                    $ids[$groupPostId] = true;
+                }
+            }
+        }
+
+        foreach (array_keys($ids) as $postId) {
+            if (get_post($postId) && ! current_user_can('edit_post', $postId)) {
                 return self::denied();
             }
         }

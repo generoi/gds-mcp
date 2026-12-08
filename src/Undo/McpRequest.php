@@ -20,7 +20,7 @@ final class McpRequest
         }
 
         $route = isset($GLOBALS['wp']->query_vars['rest_route'])
-            ? untrailingslashit((string) $GLOBALS['wp']->query_vars['rest_route'])
+            ? strtolower(untrailingslashit((string) $GLOBALS['wp']->query_vars['rest_route']))
             : '';
 
         return $route !== '' && in_array($route, self::routes(), true);
@@ -38,7 +38,9 @@ final class McpRequest
 
         $routes = [];
         foreach ($adapterClass::instance()->get_servers() as $server) {
-            $routes[] = '/'.trim((string) $server->get_server_route_namespace(), '/').'/'.trim((string) $server->get_server_route(), '/');
+            $routes[] = strtolower(untrailingslashit(
+                '/'.trim((string) $server->get_server_route_namespace(), '/').'/'.trim((string) $server->get_server_route(), '/')
+            ));
         }
 
         return $routes;

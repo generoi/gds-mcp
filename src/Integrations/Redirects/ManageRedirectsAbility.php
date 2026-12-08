@@ -153,7 +153,8 @@ final class ManageRedirectsAbility
         $from = (string) ($input['from'] ?? '');
         $to = (string) ($input['to'] ?? '');
         $statusCode = (int) ($input['status_code'] ?? 301);
-        $allowsEmptyTarget = $statusCode === 410;
+        $allowsEmptyTarget = $statusCode === 410 && $provider !== YoastRedirects::class;
+        $isYoastPostId = $provider === YoastRedirects::class && ctype_digit($from);
 
         if ($from === '' || ($to === '' && ! $allowsEmptyTarget)) {
             return new WP_Error('missing_fields', 'Both "from" and "to" are required.');
@@ -163,11 +164,21 @@ final class ManageRedirectsAbility
             return new WP_Error('invalid_redirect', 'Redirect paths and URLs must not contain control characters.');
         }
 
-        if (! ctype_digit($from) && ! self::isSafeRelativePath($from)) {
-            return new WP_Error('invalid_from', '"from" must be a relative path (e.g. /old-page) or a post ID.');
+        if (! $isYoastPostId && ! self::isSafeRelativePath($from)) {
+            return new WP_Error('invalid_from', $provider === YoastRedirects::class
+                ? '"from" must be a relative path (e.g. /old-page) or a post ID.'
+                : '"from" must be a relative path (e.g. /old-page).');
         }
 
-        if (! ctype_digit($from) && self::isReservedSource($from)) {
+        if (! $isYoastPostId && str_contains($from, '*')) {
+            return new WP_Error('invalid_from', 'Wildcard "*" is not allowed in redirect source paths.');
+        }
+
+        if (! $isYoastPostId && self::hasDotSegments($from)) {
+            return new WP_Error('invalid_from', 'Dot segments ("." or "..") are not allowed in redirect source paths.');
+        }
+
+        if (! $isYoastPostId && self::isReservedSource($from)) {
             return new WP_Error('reserved_from', sprintf('Refusing to redirect reserved site path "%s".', $from));
         }
 
@@ -224,15 +235,62 @@ final class ManageRedirectsAbility
         return preg_match('/[\x00-\x1F\x7F]/', $value) === 1;
     }
 
+    private static function normalizeSourcePath(string $from): string
+    {
+        $path = wp_parse_url($from, PHP_URL_PATH);
+        $path = is_string($path) ? $path : $from;
+        for ($i = 0; $i < 3; $i++) {
+            $decoded = rawurldecode($path);
+            if ($decoded === $path) {
+                break;
+            }
+            $path = $decoded;
+        }
+        $path = str_replace('\\', '/', $path);
+        $path = preg_replace('#/+#', '/', $path) ?? $path;
+
+        return strtolower(rtrim($path, '/'));
+    }
+
+    private static function hasDotSegments(string $from): bool
+    {
+        $normalized = self::normalizeSourcePath($from);
+
+        return preg_match('#(^|/)\.\.?(/|$)#', $normalized) === 1;
+    }
+
     private static function isReservedSource(string $from): bool
     {
-        $normalized = strtolower(rtrim($from, '/'));
+        $normalized = self::normalizeSourcePath($from);
+        if ($normalized === '') {
+            return true;
+        }
 
-        return $normalized === ''
-            || $normalized === '/wp-admin'
-            || str_starts_with($normalized, '/wp-admin/')
-            || $normalized === '/wp-login.php'
-            || $normalized === '/wp-json'
-            || str_starts_with($normalized, '/wp-json/');
+        $reserved = [
+            '/wp-admin',
+            '/wp-login.php',
+            '/wp-json',
+        ];
+
+        // Dynamically include this site's admin, login, and REST paths so
+        // Bedrock (/wp/wp-admin, /wp/wp-login.php) and custom REST prefixes
+        // are protected too.
+        foreach ([admin_url(), wp_login_url(), rest_url()] as $url) {
+            $urlPath = wp_parse_url((string) $url, PHP_URL_PATH);
+            if (is_string($urlPath) && $urlPath !== '') {
+                $clean = strtolower(rtrim((string) preg_replace('#/+#', '/', $urlPath), '/'));
+                if ($clean !== '') {
+                    $reserved[] = $clean;
+                }
+            }
+        }
+
+        foreach (array_unique($reserved) as $prefix) {
+            if ($normalized === $prefix || str_starts_with($normalized, $prefix.'/')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

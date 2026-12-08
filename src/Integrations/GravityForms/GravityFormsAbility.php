@@ -243,16 +243,23 @@ final class GravityFormsAbility
 
         // A list, not keyed by id: an id-keyed PHP array encodes as a JSON
         // object, which does not match the declared array output schema.
+        $full = ! empty($input['full']);
         $result = [];
         foreach ($forms as $form) {
-            $form = json_decode(json_encode($form), true);
-            $result[] = ! empty($input['full']) ? $form : [
-                'id' => (int) $form['id'],
-                'title' => (string) ($form['title'] ?? ''),
-                'is_active' => (bool) ($form['is_active'] ?? false),
-                'is_trash' => (bool) ($form['is_trash'] ?? false),
-                'date_created' => (string) ($form['date_created'] ?? ''),
-                'field_count' => count((array) ($form['fields'] ?? [])),
+            if ($full) {
+                $result[] = json_decode(json_encode($form), true);
+
+                continue;
+            }
+
+            $formArr = (array) $form;
+            $result[] = [
+                'id' => (int) ($formArr['id'] ?? 0),
+                'title' => (string) ($formArr['title'] ?? ''),
+                'is_active' => (bool) ($formArr['is_active'] ?? false),
+                'is_trash' => (bool) ($formArr['is_trash'] ?? false),
+                'date_created' => (string) ($formArr['date_created'] ?? ''),
+                'field_count' => count((array) ($formArr['fields'] ?? [])),
             ];
         }
 

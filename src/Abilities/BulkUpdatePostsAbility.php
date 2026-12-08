@@ -336,6 +336,10 @@ final class BulkUpdatePostsAbility
         if (! empty($input['post_ids'])) {
             $ids = array_map('intval', $input['post_ids']);
             $ids = array_slice($ids, 0, $limit);
+            $primeIds = array_values(array_unique(array_filter($ids, static fn (int $id): bool => $id > 0)));
+            if ($primeIds !== []) {
+                _prime_post_caches($primeIds, false, true);
+            }
 
             // Only the types the content-* tools expose: a privacy request
             // (user_request) is a post an editor may otherwise edit.

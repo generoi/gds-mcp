@@ -154,7 +154,7 @@ final class Token
         // hint — so try both. Revoking one ends the whole authorization, which
         // is what a client disconnecting means by it.
         if ($token !== '') {
-            $grant = Grants::readRefreshToken($token) ?? Grants::readAccessToken($token);
+            $grant = Grants::readRefreshToken($token, false) ?? Grants::readAccessToken($token);
             if ($grant !== null) {
                 Grants::revoke($grant['user'], $grant['grant_id']);
             }

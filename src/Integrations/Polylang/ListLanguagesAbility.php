@@ -37,12 +37,42 @@ final class ListLanguagesAbility
     }
 
     /**
-     * @return array<string, mixed>|WP_Error
+     * @return array<int|string, mixed>|WP_Error
      */
     public function execute(mixed $input = []): array|WP_Error
     {
         $response = self::restGet('/pll/v1/languages', (array) ($input ?? []));
+        if (! self::isRestError($response)) {
+            return self::restResponseData($response);
+        }
 
-        return self::restResponseOrError($response);
+        $error = self::restErrorToWpError($response);
+        // Free Polylang does not expose the /pll/v1/languages REST endpoint;
+        // fall back to pll_languages_list() when the route is absent.
+        if ($error->get_error_code() !== 'rest_no_route' || ! function_exists('pll_languages_list')) {
+            return $error;
+        }
+
+        $defaultSlug = function_exists('pll_default_language') ? (string) pll_default_language('slug') : '';
+        $languages = pll_languages_list(['fields' => '']);
+        $result = [];
+        foreach (is_array($languages) ? $languages : [] as $lang) {
+            if (! is_object($lang)) {
+                continue;
+            }
+            $slug = (string) ($lang->slug ?? '');
+            $result[] = [
+                'term_id' => (int) ($lang->term_id ?? 0),
+                'name' => (string) ($lang->name ?? $slug),
+                'slug' => $slug,
+                'locale' => (string) ($lang->locale ?? ''),
+                'is_rtl' => ! empty($lang->is_rtl),
+                'flag_url' => (string) ($lang->flag_url ?? ''),
+                'home_url' => (string) ($lang->home_url ?? ''),
+                'is_default' => $slug !== '' && $slug === $defaultSlug,
+            ];
+        }
+
+        return $result;
     }
 }

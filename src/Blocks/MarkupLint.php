@@ -41,7 +41,8 @@ final class MarkupLint
         $unknown = [];
         $errors = [];
         $warnings = [];
-        self::walk($blocks, $unknown, $errors, $warnings);
+        $presetCache = [];
+        self::walk($blocks, $unknown, $errors, $warnings, $presetCache);
 
         $uniqueUnknown = array_values(array_unique($unknown));
         $lookups = 0;
@@ -55,8 +56,9 @@ final class MarkupLint
             return ! self::usedInSavedContent($name);
         });
         if ($unknown) {
+            $registered = self::registeredNames();
             $messages = array_map(
-                fn ($name) => sprintf('Unknown block type "%s"%s: it would save but render nothing.', $name, self::closestHint($name, self::registeredNames(), 'closest registered')),
+                static fn (string $name): string => sprintf('Unknown block type "%s"%s: it would save but render nothing.', $name, self::closestHint($name, $registered, 'closest registered')),
                 $unknown,
             );
             $messages[] = 'List the registered blocks with gds/block-types-list.';
@@ -81,15 +83,17 @@ final class MarkupLint
     public static function attrs(string $blockName, array $attrs): array
     {
         WP_Block_Supports::init();
+        $presetCache = [];
 
-        return self::attrsOf($blockName, $attrs);
+        return self::attrsOf($blockName, $attrs, $presetCache);
     }
 
     /**
      * @param  array<string, mixed>  $attrs
+     * @param  array<string, array<string, string>>  $presetCache
      * @return list<string>
      */
-    private static function attrsOf(string $blockName, array $attrs): array
+    private static function attrsOf(string $blockName, array $attrs, array &$presetCache): array
     {
         $type = WP_Block_Type_Registry::get_instance()->get_registered($blockName);
         if (! $type) {
@@ -118,7 +122,7 @@ final class MarkupLint
         }
 
         if (is_array($attrs['style'] ?? null)) {
-            array_push($warnings, ...self::presetWarnings($blockName, $attrs['style'], $defs));
+            array_push($warnings, ...self::presetWarnings($blockName, $attrs['style'], $defs, $presetCache));
         }
 
         return $warnings;
@@ -142,8 +146,9 @@ final class MarkupLint
      * @param  list<string>  $unknown
      * @param  list<array{string, string}>  $errors  Code and message of each refusal.
      * @param  list<string>  $warnings
+     * @param  array<string, array<string, string>>  $presetCache
      */
-    private static function walk(array $blocks, array &$unknown, array &$errors, array &$warnings): void
+    private static function walk(array $blocks, array &$unknown, array &$errors, array &$warnings, array &$presetCache): void
     {
         $registry = WP_Block_Type_Registry::get_instance();
 
@@ -159,14 +164,14 @@ final class MarkupLint
             } elseif (! $registry->is_registered($name)) {
                 $unknown[] = $name;
             } else {
-                array_push($warnings, ...self::attrsOf($name, (array) ($block['attrs'] ?? [])));
+                array_push($warnings, ...self::attrsOf($name, (array) ($block['attrs'] ?? []), $presetCache));
             }
 
             if ($name === 'core/block' && (! empty($block['innerBlocks']) || trim((string) ($block['innerHTML'] ?? '')) !== '')) {
                 $errors[] = ['synced_pattern_content', self::syncedPatternError($block['attrs']['ref'] ?? null)->get_error_message()];
             }
 
-            self::walk($block['innerBlocks'] ?? [], $unknown, $errors, $warnings);
+            self::walk($block['innerBlocks'] ?? [], $unknown, $errors, $warnings, $presetCache);
         }
     }
 
@@ -203,9 +208,10 @@ final class MarkupLint
      *
      * @param  array<string, mixed>  $style
      * @param  array<string, mixed>  $defs
+     * @param  array<string, array<string, string>>  $presetCache
      * @return list<string>
      */
-    private static function presetWarnings(string $blockName, array $style, array $defs): array
+    private static function presetWarnings(string $blockName, array $style, array $defs, array &$presetCache): array
     {
         $warnings = [];
 
@@ -218,7 +224,7 @@ final class MarkupLint
         ];
         foreach ($checks as [$group, $prop, $presetAttr, $kind]) {
             $value = $style[$group][$prop] ?? null;
-            $slug = is_string($value) ? (self::presets($kind)[self::normalize($value)] ?? null) : null;
+            $slug = is_string($value) ? (self::presets($kind, $presetCache)[self::normalize($value)] ?? null) : null;
             if ($slug === null) {
                 continue;
             }
@@ -233,7 +239,7 @@ final class MarkupLint
             $value = $style['spacing'][$prop] ?? null;
             $sides = is_array($value) ? $value : ['' => $value];
             foreach ($sides as $side => $size) {
-                $slug = is_string($size) ? (self::presets('spacing')[self::normalize($size)] ?? null) : null;
+                $slug = is_string($size) ? (self::presets('spacing', $presetCache)[self::normalize($size)] ?? null) : null;
                 if ($slug === null) {
                     continue;
                 }
@@ -248,13 +254,29 @@ final class MarkupLint
     /**
      * The presets the editor offers, as normalized value => slug. Theme
      * presets win over core's defaults, which count only while the theme
-     * leaves them enabled.
+     * leaves them enabled. Memoized per (blog_id, stylesheet, kind) in the
+     * theme_json cache group (which wp_clean_theme_json_cache() flushes) and
+     * in the per-call $presetCache array.
      *
      * @param  'color'|'gradient'|'font-size'|'spacing'  $kind
+     * @param  array<string, array<string, string>>  $presetCache
      * @return array<string, string>
      */
-    private static function presets(string $kind): array
+    private static function presets(string $kind, array &$presetCache): array
     {
+        $cacheKey = sprintf('gds_mcp_presets_%d_%s_%s', get_current_blog_id(), (string) get_stylesheet(), $kind);
+        if (isset($presetCache[$cacheKey])) {
+            return $presetCache[$cacheKey];
+        }
+
+        $cached = wp_cache_get($cacheKey, 'theme_json');
+        if (is_array($cached)) {
+            /** @var array<string, string> $cached */
+            $presetCache[$cacheKey] = $cached;
+
+            return $cached;
+        }
+
         [$path, $valueKey, $defaultsFlag] = match ($kind) {
             'color' => [['color', 'palette'], 'color', ['color', 'defaultPalette']],
             'gradient' => [['color', 'gradients'], 'gradient', ['color', 'defaultGradients']],
@@ -277,6 +299,9 @@ final class MarkupLint
                 }
             }
         }
+
+        wp_cache_set($cacheKey, $presets, 'theme_json');
+        $presetCache[$cacheKey] = $presets;
 
         return $presets;
     }

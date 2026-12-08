@@ -124,6 +124,21 @@ class SecurityTest extends AbilityTestCase
         }
     }
 
+    public function test_composite_id_subroute_injection_is_rejected(): void
+    {
+        wp_set_current_user($this->editorId);
+
+        $this->assertAbilityError('gds/content-read', [
+            'type' => 'posts',
+            'id' => 'theme//slug',
+        ], 'invalid_id');
+
+        $this->assertAbilityError('gds/content-read', [
+            'type' => 'templates',
+            'id' => 'theme//slug/revisions/42',
+        ], 'invalid_id');
+    }
+
     public function test_bulk_update_blocks_protected_meta_keys(): void
     {
         wp_set_current_user($this->editorId);

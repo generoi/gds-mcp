@@ -4,6 +4,7 @@ namespace GeneroWP\MCP\Integrations\Polylang;
 
 use GeneroWP\MCP\Abilities\HelpAbility;
 use GeneroWP\MCP\Concerns\PolylangAware;
+use GeneroWP\MCP\Concerns\PostCopying;
 use GeneroWP\MCP\Undo\Reversible;
 use WP_Error;
 
@@ -14,6 +15,7 @@ use WP_Error;
 final class CreateTermTranslationAbility
 {
     use PolylangAware;
+    use PostCopying;
     use Reversible;
 
     /**
@@ -116,6 +118,20 @@ final class CreateTermTranslationAbility
             return $langError;
         }
 
+        // Require the source term to have a language assigned before creating
+        // a translation; otherwise Polylang's pll_save_term_translations()
+        // silently drops the link.
+        $sourceLang = function_exists('pll_get_term_language') ? pll_get_term_language($sourceTermId) : false;
+        if (! is_string($sourceLang) || $sourceLang === '') {
+            return new WP_Error(
+                'source_term_no_language',
+                sprintf('Source term %d has no Polylang language assigned; assign a language before creating translations.', $sourceTermId)
+            );
+        }
+        if ($sourceLang === $language) {
+            return new WP_Error('same_language', sprintf('Source term %d is already in "%s".', $sourceTermId, $language));
+        }
+
         // Check if translation already exists.
         $existingTranslations = pll_get_term_translations($sourceTermId);
         if (! empty($existingTranslations[$language])) {
@@ -132,8 +148,8 @@ final class CreateTermTranslationAbility
         $name = $input['name'] ?? $sourceTerm->name;
         $args = [];
 
-        if (isset($input['slug'])) {
-            $args['slug'] = $input['slug'];
+        if (isset($input['slug']) && $input['slug'] !== '') {
+            $args['slug'] = (string) $input['slug'];
         }
 
         if (isset($input['description'])) {
@@ -145,6 +161,24 @@ final class CreateTermTranslationAbility
             $parentTranslations = pll_get_term_translations($sourceTerm->parent);
             if (! empty($parentTranslations[$language])) {
                 $args['parent'] = $parentTranslations[$language];
+            }
+        }
+
+        // When no explicit slug was supplied and the name/slug already exists in
+        // this taxonomy (e.g. brand names or omitted name defaulting to source),
+        // suffix with "-{lang}" so wp_insert_term() does not collide before
+        // Polylang assigns the target language.
+        if (! isset($args['slug'])) {
+            $baseSlug = sanitize_title((string) $name);
+            $parentId = (int) ($args['parent'] ?? 0);
+            if (term_exists($name, $taxonomy, $parentId) || ($baseSlug !== '' && get_term_by('slug', $baseSlug, $taxonomy))) {
+                $candidate = ($baseSlug !== '' ? $baseSlug : 'term').'-'.$language;
+                $suffix = 2;
+                while (get_term_by('slug', $candidate, $taxonomy)) {
+                    $candidate = ($baseSlug !== '' ? $baseSlug : 'term').'-'.$language.'-'.$suffix;
+                    $suffix++;
+                }
+                $args['slug'] = $candidate;
             }
         }
 
@@ -161,6 +195,7 @@ final class CreateTermTranslationAbility
         pll_set_term_language($newTermId, $language);
 
         $translations = pll_get_term_translations($sourceTermId);
+        $translations[$sourceLang] ??= $sourceTermId;
         $translations[$language] = $newTermId;
         pll_save_term_translations($translations);
 
@@ -176,11 +211,12 @@ final class CreateTermTranslationAbility
         if (! has_action('pll_duplicate_term', [self::PRO_ACF_DISPATCHER, 'on_duplicate_term'])) {
             $written = get_term_meta($newTermId);
             foreach (get_term_meta($sourceTermId) as $key => $values) {
-                if (isset($written[$key]) || str_starts_with((string) $key, '_pll_') || str_starts_with((string) $key, 'product_count_')) {
+                $key = (string) $key;
+                if (isset($written[$key]) || str_starts_with($key, '_pll_') || str_starts_with($key, 'product_count_')) {
                     continue;
                 }
                 foreach ($values as $value) {
-                    add_term_meta($newTermId, (string) $key, wp_slash(maybe_unserialize($value)));
+                    add_term_meta($newTermId, wp_slash($key), wp_slash(self::safeUnserializeMeta((string) $value)));
                 }
             }
         }

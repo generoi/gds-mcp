@@ -266,7 +266,7 @@ final class Authorize
         foreach ([
             'response_type' => 'code',
             'client_id' => $client['client_id'],
-            'redirect_uri' => $redirectUri,
+            'redirect_uri' => $params['redirect_uri'],
             'state' => $params['state'],
             'scope' => $params['scope'],
             'resource' => $resource,

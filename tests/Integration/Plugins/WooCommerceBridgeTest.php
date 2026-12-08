@@ -65,17 +65,51 @@ class WooCommerceBridgeTest extends AbilityTestCase
         $this->assertTrue(AbilitiesBridge::grantInProcessPermission(false, 'GET', null));
         $this->assertTrue(AbilitiesBridge::grantInProcessPermission(false, 'POST', null));
 
-        // Even for a shop manager/admin, requests on /woocommerce/mcp fail closed.
+        // Even for a shop manager/admin, requests on /woocommerce/mcp fail closed,
+        // including percent-encoded, mixed-case, or rest_route query variants.
         $prevUri = $_SERVER['REQUEST_URI'] ?? null;
-        $_SERVER['REQUEST_URI'] = '/wp-json/woocommerce/mcp';
         try {
-            $this->assertFalse(AbilitiesBridge::grantInProcessPermission(false, 'GET', null));
+            foreach (['/wp-json/woocommerce/mcp', '/wp-json/WooCommerce/MCP', '/wp-json/%2Fwoocommerce%2F%6dcp'] as $uri) {
+                $_SERVER['REQUEST_URI'] = $uri;
+                $this->assertFalse(AbilitiesBridge::grantInProcessPermission(false, 'GET', null), $uri);
+            }
+            $_SERVER['REQUEST_URI'] = '/';
+            $_GET['rest_route'] = '/WooCommerce/MCP';
+            $this->assertFalse(AbilitiesBridge::grantInProcessPermission(false, 'GET', null), 'rest_route');
         } finally {
+            unset($_GET['rest_route']);
             if ($prevUri === null) {
                 unset($_SERVER['REQUEST_URI']);
             } else {
                 $_SERVER['REQUEST_URI'] = $prevUri;
             }
+        }
+
+        // A controller whose update/delete permission checks return true on an
+        // empty ID (like WC_REST_CRUD_Controller::get_object(0)) must still deny
+        // unauthenticated users and subscribers on PUT/PATCH/DELETE.
+        $leakyController = new class
+        {
+            protected string $post_type = 'product';
+
+            public function update_item_permissions_check(\WP_REST_Request $request): bool
+            {
+                return true;
+            }
+
+            public function delete_item_permissions_check(\WP_REST_Request $request): bool
+            {
+                return true;
+            }
+        };
+
+        wp_set_current_user(0);
+        foreach (['PUT', 'PATCH', 'DELETE'] as $verb) {
+            $this->assertFalse(AbilitiesBridge::grantInProcessPermission(false, $verb, $leakyController), "anon {$verb}");
+        }
+        wp_set_current_user($subscriber);
+        foreach (['PUT', 'PATCH', 'DELETE'] as $verb) {
+            $this->assertFalse(AbilitiesBridge::grantInProcessPermission(false, $verb, $leakyController), "subscriber {$verb}");
         }
     }
 }

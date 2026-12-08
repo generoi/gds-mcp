@@ -22,22 +22,94 @@ trait PostCopying
      * such as `_wp_page_template`, SEO fields and ACF field references.
      *
      * @param  bool  $duplicate  A new, separate post rather than a translation of the source.
+     * @param  string|null  $targetLang  When set, cross-language Yoast primary term IDs are remapped or skipped.
      */
-    protected static function copyPostMeta(int $sourceId, int $targetId, bool $duplicate): void
+    protected static function copyPostMeta(int $sourceId, int $targetId, bool $duplicate, ?string $targetLang = null): void
     {
         $allMeta = get_post_meta($sourceId);
 
         foreach ($allMeta as $key => $values) {
+            $key = (string) $key;
             if (self::isPerPostMeta($key) || ($duplicate && in_array($key, self::$productIdentityMeta, true))) {
                 continue;
             }
 
-            // add_post_meta() unslashes, so re-slash the raw DB value or
-            // backslashes (escaped quotes in JSON, block attributes) are lost.
+            if ($targetLang !== null && str_starts_with($key, '_yoast_wpseo_primary_')) {
+                $taxonomy = substr($key, strlen('_yoast_wpseo_primary_'));
+                if ($taxonomy !== ''
+                    && function_exists('pll_is_translated_taxonomy')
+                    && pll_is_translated_taxonomy($taxonomy)
+                    && function_exists('pll_get_term')) {
+                    foreach ($values as $value) {
+                        $termId = (int) $value;
+                        $translated = $termId > 0 ? (int) pll_get_term($termId, $targetLang) : 0;
+                        if ($translated > 0) {
+                            add_post_meta($targetId, wp_slash($key), (string) $translated);
+                        }
+                    }
+
+                    continue;
+                }
+            }
+
+            // add_post_meta() unslashes both key and value, so re-slash raw DB
+            // strings and restrict unserialize() to stdClass only.
             foreach ($values as $value) {
-                add_post_meta($targetId, $key, wp_slash(maybe_unserialize($value)));
+                add_post_meta($targetId, wp_slash($key), wp_slash(self::safeUnserializeMeta((string) $value)));
             }
         }
+    }
+
+    /**
+     * Unserialize a raw DB meta string without allowing arbitrary PHP class
+     * instantiation. Preserves malformed or disallowed-class payloads as safe
+     * strings rather than instantiating gadgets or wiping them to false.
+     */
+    protected static function safeUnserializeMeta(string $value): mixed
+    {
+        if (! is_serialized($value)) {
+            return $value;
+        }
+
+        $trimmed = trim($value);
+        // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- allowed_classes is explicitly restricted.
+        $decoded = @unserialize($trimmed, ['allowed_classes' => [\stdClass::class]]);
+        if ($decoded === false && $trimmed !== 'b:0;') {
+            return $value;
+        }
+
+        return self::hasIncompleteClass($decoded) ? $value : $decoded;
+    }
+
+    /**
+     * @param  \SplObjectStorage<\stdClass, null>|null  $seen
+     */
+    private static function hasIncompleteClass(mixed $value, ?\SplObjectStorage $seen = null): bool
+    {
+        if ($value instanceof \__PHP_Incomplete_Class) {
+            return true;
+        }
+        if (is_array($value)) {
+            foreach ($value as $item) {
+                if (self::hasIncompleteClass($item, $seen)) {
+                    return true;
+                }
+            }
+        }
+        if ($value instanceof \stdClass) {
+            $seen ??= new \SplObjectStorage;
+            if ($seen->contains($value)) {
+                return false;
+            }
+            $seen->attach($value);
+            foreach ((array) $value as $item) {
+                if (self::hasIncompleteClass($item, $seen)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -82,10 +154,13 @@ trait PostCopying
                 && function_exists('pll_is_translated_taxonomy')
                 && pll_is_translated_taxonomy($taxonomy)
                 && function_exists('pll_get_term')) {
-                $termIds = array_values(array_unique(array_map(
-                    static fn (int $termId): int => (int) (pll_get_term($termId, $targetLang) ?: $termId),
+                $termIds = array_values(array_unique(array_filter(array_map(
+                    static fn (int $termId): int => (int) pll_get_term($termId, $targetLang),
                     $termIds
-                )));
+                ))));
+                if ($termIds === []) {
+                    continue;
+                }
             }
 
             wp_set_object_terms($targetId, $termIds, $taxonomy);

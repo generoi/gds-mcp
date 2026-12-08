@@ -88,9 +88,10 @@ final class AbilitiesBridge
         }
         // Never widen a request on WooCommerce's own /woocommerce/mcp endpoint:
         // fail closed even if WC renames WooCommerceRestTransport in a future
-        // release.
-        $uri = (string) ($_SERVER['REQUEST_URI'] ?? '');
-        if (str_contains($uri, '/woocommerce/mcp')) {
+        // release. Check both the URL path and rest_route query/body parameters
+        // after URL-decoding and lowercasing so percent-encoding or mixed case
+        // cannot bypass the guard.
+        if (self::isWooCommerceMcpRequest()) {
             return $allowed;
         }
 
@@ -107,6 +108,10 @@ final class AbilitiesBridge
         }
 
         $verb = strtoupper($method);
+        if (in_array($verb, ['PUT', 'PATCH', 'DELETE'], true) && ! is_user_logged_in()) {
+            return false;
+        }
+
         if (is_object($controller)) {
             $controllerAllowed = self::checkControllerPermission($controller, $verb);
             if ($controllerAllowed !== null) {
@@ -119,28 +124,97 @@ final class AbilitiesBridge
         return current_user_can($isRead ? 'edit_others_shop_orders' : 'manage_woocommerce');
     }
 
+    private static function isWooCommerceMcpRequest(): bool
+    {
+        $candidates = [
+            (string) ($_SERVER['REQUEST_URI'] ?? ''),
+            isset($_GET['rest_route']) && is_string($_GET['rest_route']) ? $_GET['rest_route'] : '',
+            isset($_POST['rest_route']) && is_string($_POST['rest_route']) ? $_POST['rest_route'] : '',
+            isset($GLOBALS['wp']->query_vars['rest_route']) ? (string) $GLOBALS['wp']->query_vars['rest_route'] : '',
+        ];
+
+        foreach ($candidates as $candidate) {
+            if ($candidate !== '' && str_contains(strtolower(rawurldecode($candidate)), '/woocommerce/mcp')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * Delegate to the WooCommerce REST controller's own permission callback
      * when available, so per-resource capabilities (customers/PII, settings,
      * coupons, products, orders) are respected instead of a blanket role check.
+     *
+     * Never invokes update_item_permissions_check() or
+     * delete_item_permissions_check() with an empty WP_REST_Request lacking an
+     * ID — WooCommerce's CRUD/Posts controllers return true when get_object(0)
+     * is falsy.
      */
     private static function checkControllerPermission(object $controller, string $verb): ?bool
     {
-        $callback = match ($verb) {
-            'GET', 'HEAD', 'OPTIONS' => 'get_items_permissions_check',
-            'POST' => 'create_item_permissions_check',
-            'PUT', 'PATCH' => 'update_item_permissions_check',
-            'DELETE' => 'delete_item_permissions_check',
-            default => null,
-        };
+        if (in_array($verb, ['GET', 'HEAD', 'OPTIONS'], true)) {
+            if (! method_exists($controller, 'get_items_permissions_check')) {
+                return null;
+            }
 
-        if ($callback === null || ! method_exists($controller, $callback)) {
+            return $controller->get_items_permissions_check(new \WP_REST_Request($verb)) === true;
+        }
+
+        if ($verb === 'POST') {
+            if (! method_exists($controller, 'create_item_permissions_check')) {
+                return null;
+            }
+
+            return $controller->create_item_permissions_check(new \WP_REST_Request($verb)) === true;
+        }
+
+        if (! in_array($verb, ['PUT', 'PATCH', 'DELETE'], true)) {
             return null;
         }
 
-        $result = $controller->{$callback}(new \WP_REST_Request($verb));
+        if (! is_user_logged_in()) {
+            return false;
+        }
 
-        return $result === true;
+        $postType = self::controllerPostType($controller);
+        if ($postType !== null && function_exists('wc_rest_check_post_permissions')) {
+            return (bool) wc_rest_check_post_permissions($postType, $verb === 'DELETE' ? 'delete' : 'edit');
+        }
+
+        if (method_exists($controller, 'batch_items_permissions_check')) {
+            $result = $controller->batch_items_permissions_check(new \WP_REST_Request($verb));
+            if ($result === true) {
+                return true;
+            }
+            if ($result === false || (is_wp_error($result) && $result->get_error_code() !== 'invalid-method')) {
+                return false;
+            }
+        }
+
+        if (method_exists($controller, 'create_item_permissions_check')) {
+            return $controller->create_item_permissions_check(new \WP_REST_Request('POST')) === true;
+        }
+
+        return null;
+    }
+
+    private static function controllerPostType(object $controller): ?string
+    {
+        try {
+            $reflection = new \ReflectionObject($controller);
+            if ($reflection->hasProperty('post_type')) {
+                $value = $reflection->getProperty('post_type')->getValue($controller);
+                if (is_string($value) && $value !== '') {
+                    return $value;
+                }
+            }
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return null;
     }
 
     private static function isWooCommerceMcpAvailable(): bool

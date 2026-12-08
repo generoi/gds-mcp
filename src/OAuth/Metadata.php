@@ -176,13 +176,14 @@ final class Metadata
      */
     public static function resourceForRoute(string $route): ?string
     {
-        $route = untrailingslashit($route);
+        $route = strtolower(untrailingslashit($route));
         if ($route === '') {
             return null;
         }
 
         foreach (self::resources() as $resource) {
-            if (self::routeOf($resource) === $route) {
+            $resourceRoute = self::routeOf($resource);
+            if ($resourceRoute !== null && strtolower(untrailingslashit($resourceRoute)) === $route) {
                 return $resource;
             }
         }
