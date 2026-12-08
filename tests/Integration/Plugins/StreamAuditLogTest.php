@@ -37,7 +37,7 @@ class StreamAuditLogTest extends AbilityTestCase
     {
         $secretToken = 'TOP-SECRET-PII-'.uniqid();
         $created = $this->assertAbilitySuccess('gds/content-create', [
-            'type' => 'post',
+            'type' => 'posts',
             'title' => 'Stream Audit Write Test',
             'content' => sprintf('<!-- wp:paragraph --><p>%s</p><!-- /wp:paragraph -->', $secretToken),
             'status' => 'draft',
