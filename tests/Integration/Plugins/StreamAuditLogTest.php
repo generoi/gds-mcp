@@ -6,6 +6,7 @@ use GeneroWP\MCP\Integrations\Stream\AuditLog;
 use GeneroWP\MCP\Integrations\Stream\McpAuditConnector;
 use GeneroWP\MCP\Tests\AbilityTestCase;
 use WP_Stream\Plugin;
+use WP_Stream\Record;
 
 /**
  * End-to-end integration tests verifying that executed Abilities / MCP tool
@@ -66,7 +67,7 @@ class StreamAuditLogTest extends AbilityTestCase
         );
         $this->assertStringNotContainsString($secretToken, $record->summary);
 
-        $meta = wp_stream_get_instance()->db->get_meta($record->ID);
+        $meta = (new Record($record))->get_meta();
         $serializedMeta = wp_json_encode($meta);
         $this->assertStringNotContainsString($secretToken, (string) $serializedMeta);
     }
