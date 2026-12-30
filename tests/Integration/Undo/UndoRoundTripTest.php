@@ -348,6 +348,21 @@ class UndoRoundTripTest extends AbilityTestCase
         $this->assertRoundTrip('gds/posts-duplicate', ['id' => $site['post']], fn ($result) => [(int) $result['id']]);
     }
 
+    /** WordPress moves the date of a draft to now on every save, also when a later edit is undone. */
+    public function test_a_drafts_moving_date_is_not_a_later_change(): void
+    {
+        global $wpdb;
+
+        $result = $this->assertAbilitySuccess('gds/posts-duplicate', ['id' => $this->site()['post']]);
+        $id = (int) $result['id'];
+        $this->assertSame('0000-00-00 00:00:00', get_post($id)->post_date_gmt);
+
+        $wpdb->update($wpdb->posts, ['post_date' => '2020-01-01 00:00:00'], ['ID' => $id]);
+        clean_post_cache($id);
+
+        $this->assertNotWPError($this->restore($result));
+    }
+
     public function test_revisions_restore_round_trip(): void
     {
         $site = $this->site();

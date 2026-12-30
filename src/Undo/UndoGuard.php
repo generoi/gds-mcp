@@ -135,6 +135,10 @@ final class UndoGuard
         $state = $snapshot->toArray();
         $state['meta'] = array_diff_key($state['meta'], array_flip([...RestoreSnapshot::BOOKKEEPING_META, ...self::VOLATILE_META]));
         ksort($state['meta']);
+        // Without a publish date set, WordPress moves a draft's date to now on every save.
+        if ($state['post']['post_date_gmt'] === '0000-00-00 00:00:00') {
+            unset($state['post']['post_date']);
+        }
 
         return $state;
     }
