@@ -158,14 +158,16 @@ class StringTranslationsIntegrationTest extends WP_UnitTestCase
 
         $result = (new UpdateStringTranslationAbility)->execute(['string' => $testString, 'lang' => $lang->slug, 'translation' => 'Hei<script>alert(1)</script>']);
 
-        $this->assertSame('Heialert(1)', $result['translation']);
-        $this->assertSame('Heialert(1)', $stored());
+        // WordPress before 7.2 leaves the script's text.
+        $filtered = wp_kses_post('Hei<script>alert(1)</script>');
+        $this->assertSame($filtered, $result['translation']);
+        $this->assertSame($filtered, $stored());
 
         // An undo payload is filtered the same way.
         $restored = apply_filters('gds-mcp/restore_snapshot', null, ['kind' => 'restore-string', 'data' => ['string' => $testString, 'lang' => $lang->slug, 'translation' => 'Moi<script>alert(2)</script>']]);
 
         $this->assertNotWPError($restored);
-        $this->assertSame('Moialert(2)', $stored());
+        $this->assertSame(wp_kses_post('Moi<script>alert(2)</script>'), $stored());
 
         // With no translation yet, one that repeats the original is still
         // filtered: Polylang compares with the previous translation, not

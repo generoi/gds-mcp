@@ -208,7 +208,8 @@ class AcfIntegrationTest extends WP_UnitTestCase
             'fields' => ['kses_field' => '<p>Hi</p><script>alert(1)</script>'],
         ]);
 
-        $this->assertSame('<p>Hi</p>alert(1)', get_post_meta($postId, 'kses_field', true));
+        // WordPress before 7.2 leaves the script's text.
+        $this->assertSame(wp_kses_post('<p>Hi</p><script>alert(1)</script>'), get_post_meta($postId, 'kses_field', true));
 
         // null still deletes the value.
         (new GenericPostTypeAbility)->executeUpdate(['type' => 'posts', 'id' => $postId, 'fields' => ['kses_field' => null]]);
