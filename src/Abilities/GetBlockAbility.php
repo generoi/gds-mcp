@@ -251,7 +251,7 @@ final class GetBlockAbility
             if (! isset($styles[$name])) {
                 $styles[$name] = [
                     'name' => $name,
-                    'label' => $style['label'] ?? $name,
+                    'label' => $style['label'],
                     'isDefault' => false,
                 ];
             }

@@ -84,7 +84,7 @@ final class PostFieldsSnapshot
 
         $meta = [];
         foreach (get_post_meta($id) as $key => $values) {
-            $meta[(string) $key] = array_values(array_map('strval', (array) $values));
+            $meta[(string) $key] = array_map('strval', (array) $values);
         }
 
         $terms = [];
