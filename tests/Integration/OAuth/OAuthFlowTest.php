@@ -34,6 +34,9 @@ class OAuthFlowTest extends TestCase
     {
         parent::setUp();
 
+        // Plain http is only allowed in local environments.
+        $_SERVER['HTTPS'] = 'on';
+
         // Pretty permalinks, so rest_url() produces /wp-json/… paths like a
         // real site rather than an index.php query string.
         $this->set_permalink_structure('/%postname%/');

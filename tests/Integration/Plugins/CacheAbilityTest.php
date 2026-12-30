@@ -40,6 +40,11 @@ class CacheAbilityTest extends AbilityTestCase
 
     public function test_purge_by_tags_requires_tags(): void
     {
+        // Installed isn't enough: Acorn has to have booted it.
+        if (! function_exists('app') || ! app()->bound(CacheTags::class)) {
+            $this->markTestSkipped('sage-cachetags is not running.');
+        }
+
         $this->assertAbilityError('gds/cache-clear', [
             'type' => 'tags',
         ], 'missing_tags');

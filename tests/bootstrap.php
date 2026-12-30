@@ -5,7 +5,9 @@
  */
 
 // Composer autoloader must be loaded before WP_PHPUNIT__DIR is available.
-require_once dirname(__DIR__).'/vendor/autoload.php';
+if (file_exists($autoload = dirname(__DIR__).'/vendor/autoload.php')) {
+    require_once $autoload;
+}
 
 // Give access to tests_add_filter() function.
 require_once getenv('WP_PHPUNIT__DIR').'/includes/functions.php';

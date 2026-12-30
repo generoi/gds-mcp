@@ -59,7 +59,7 @@ class BlockLintTest extends AbilityTestCase
             'settings' => [
                 'color' => ['palette' => [['slug' => 'brand', 'color' => '#123456', 'name' => 'Brand']]],
                 'typography' => ['fontSizes' => [['slug' => 'huge-x', 'size' => '3.25rem', 'name' => 'Huge']]],
-                'spacing' => ['spacingSizes' => [['slug' => '70', 'size' => '4.75rem', 'name' => 'Large']]],
+                'spacing' => ['defaultSpacingSizes' => false, 'spacingSizes' => [['slug' => '70', 'size' => '4.75rem', 'name' => 'Large']]],
             ],
         ]);
     }

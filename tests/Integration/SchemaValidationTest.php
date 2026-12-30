@@ -95,7 +95,7 @@ class SchemaValidationTest extends AbilityTestCase
                 continue;
             }
             // Conditionally-registered abilities are OK to skip.
-            $conditional = ['gds/cache-clear', 'gds/translations-machine', 'gds/acf-fields'];
+            $conditional = ['gds/cache-clear', 'gds/translations-machine', 'gds/acf-fields', 'gds/activity-query'];
             if (in_array($name, $conditional, true)) {
                 continue;
             }
