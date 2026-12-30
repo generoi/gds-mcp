@@ -248,9 +248,8 @@ trait RestDelegation
 
         $args = [];
         foreach ($routeArgs as $endpoint) {
-            $methods = $endpoint['methods'] ?? [];
-            if (isset($methods[$method]) || (is_string($methods) && str_contains($methods, $method))) {
-                $args = $endpoint['args'] ?? [];
+            if (isset($endpoint['methods'][$method])) {
+                $args = $endpoint['args'];
 
                 break;
             }

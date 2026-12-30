@@ -77,7 +77,7 @@ class TermFieldsSnapshot
 
         $meta = [];
         foreach (get_term_meta($termId) as $k => $v) {
-            $meta[(string) $k] = array_values(array_map('strval', (array) $v));
+            $meta[(string) $k] = array_map('strval', (array) $v);
         }
 
         return new self(

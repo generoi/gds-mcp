@@ -5,6 +5,8 @@ Plugin Name:  GDS MCP
 Plugin URI:   https://genero.fi
 Description:  MCP abilities for content management, translations, and forms
 Version:      1.0.0
+Tested up to: 7.2
+WC tested up to: 11.4
 Author:       Genero
 Author URI:   https://genero.fi/
 License:      MIT License
