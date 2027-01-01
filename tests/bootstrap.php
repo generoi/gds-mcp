@@ -64,6 +64,33 @@ tests_add_filter('mcp_adapter_create_default_server', '__return_true', 99);
 tests_add_filter('muplugins_loaded', function () {
     $pluginsDir = dirname(__DIR__, 2);
 
+    // Load MCP adapter before integration plugins and gds-mcp so standalone
+    // mcp-adapter wins over any bundled copy (e.g. WooCommerce / Gravity Forms)
+    // and hooks wp_abilities_api_init before any abilities registry call happens.
+    // When Composer already autoloads WP\MCP\Plugin (e.g. a Bedrock site), boot
+    // it directly and disable its bundled-vendor autoloader check.
+    if (class_exists(Plugin::class)) {
+        if (! defined('WP_MCP_AUTOLOAD')) {
+            define('WP_MCP_AUTOLOAD', false);
+        }
+        Plugin::instance();
+    } else {
+        $mcpAdapterPaths = [
+            dirname(__DIR__).'/vendor/wordpress/mcp-adapter/mcp-adapter.php',
+            dirname(__DIR__, 5).'/vendor/wordpress/mcp-adapter/mcp-adapter.php',
+            $pluginsDir.'/trunk/mcp-adapter.php',                  // wp-env GitHub trunk zip
+            $pluginsDir.'/mcp-adapter-trunk/mcp-adapter.php',   // wp-env GitHub zip (alt)
+            gds_mcp_plugin_file('mcp-adapter/mcp-adapter.php') ?? '', // CI by slug, wp-env by wp.org zip
+        ];
+        foreach ($mcpAdapterPaths as $path) {
+            if (file_exists($path)) {
+                require_once $path;
+
+                break;
+            }
+        }
+    }
+
     // Each entry is either a single plugin or a Pro-over-Free fallback list
     // (only the first installed variant is loaded so Pro and Free never collide).
     $integrations = [
@@ -113,29 +140,6 @@ tests_add_filter('muplugins_loaded', function () {
                     && method_exists($stream->install, 'create_tables')) {
                     $stream->install->create_tables();
                 }
-            }
-        }
-    }
-
-    // Load MCP adapter before gds-mcp so McpAdapter hooks wp_abilities_api_init
-    // before any abilities registry call happens. When Composer already
-    // autoloads WP\MCP\Plugin (e.g. a Bedrock site), boot it directly instead
-    // of requiring mcp-adapter.php whose bundled-vendor autoloader check fails.
-    if (class_exists(Plugin::class)) {
-        Plugin::instance();
-    } else {
-        $mcpAdapterPaths = [
-            dirname(__DIR__).'/vendor/wordpress/mcp-adapter/mcp-adapter.php',
-            dirname(__DIR__, 5).'/vendor/wordpress/mcp-adapter/mcp-adapter.php',
-            $pluginsDir.'/trunk/mcp-adapter.php',                  // wp-env GitHub trunk zip
-            $pluginsDir.'/mcp-adapter-trunk/mcp-adapter.php',   // wp-env GitHub zip (alt)
-            gds_mcp_plugin_file('mcp-adapter/mcp-adapter.php') ?? '', // CI by slug, wp-env by wp.org zip
-        ];
-        foreach ($mcpAdapterPaths as $path) {
-            if (file_exists($path)) {
-                require_once $path;
-
-                break;
             }
         }
     }
