@@ -1,5 +1,8 @@
 <?php
 
+use WP\MCP\Plugin;
+use WP_Stream\Admin;
+
 /**
  * PHPUnit bootstrap file.
  */
@@ -16,6 +19,12 @@ require_once getenv('WP_PHPUNIT__DIR').'/includes/functions.php';
 // Without this, Polylang skips init_context() and $GLOBALS['polylang'] is never set.
 if (! defined('PLL_ADMIN')) {
     define('PLL_ADMIN', true);
+}
+
+// Stream only instantiates $stream->install outside wp-admin/WP-CLI when
+// WP_STREAM_DEV_DEBUG is defined.
+if (! defined('WP_STREAM_DEV_DEBUG')) {
+    define('WP_STREAM_DEV_DEBUG', true);
 }
 
 /**
@@ -81,20 +90,53 @@ tests_add_filter('muplugins_loaded', function () {
         }
     }
 
-    // Load MCP adapter before gds-mcp so McpAdapter hooks wp_abilities_api_init
-    // before any abilities registry call happens.
-    $mcpAdapterPaths = [
-        dirname(__DIR__).'/vendor/wordpress/mcp-adapter/mcp-adapter.php',
-        dirname(__DIR__, 5).'/vendor/wordpress/mcp-adapter/mcp-adapter.php',
-        $pluginsDir.'/trunk/mcp-adapter.php',                  // wp-env GitHub trunk zip
-        $pluginsDir.'/mcp-adapter-trunk/mcp-adapter.php',   // wp-env GitHub zip (alt)
-        gds_mcp_plugin_file('mcp-adapter/mcp-adapter.php') ?? '', // CI by slug, wp-env by wp.org zip
-    ];
-    foreach ($mcpAdapterPaths as $path) {
-        if (file_exists($path)) {
-            require_once $path;
+    // Create Stream DB tables before wp-phpunit calls _delete_all_posts() at
+    // the end of its bootstrap, otherwise Stream's Posts connector logs
+    // "Table '..._stream' doesn't exist" errors on every delete and test.
+    if (function_exists('wp_stream_get_instance')) {
+        global $wpdb;
+        $stream = wp_stream_get_instance();
+        $streamTable = $wpdb->base_prefix.'stream';
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $streamTable)) !== $streamTable) {
+            if (! isset($stream->install) && isset($stream->db->driver) && method_exists($stream->db->driver, 'setup_storage')) {
+                if (! isset($stream->admin) && class_exists(Admin::class)) {
+                    $stream->admin = new Admin($stream);
+                }
+                $stream->install = $stream->db->driver->setup_storage($stream);
+            }
+            if (isset($stream->install)) {
+                if (method_exists($stream->install, 'install')) {
+                    $version = method_exists($stream, 'get_version') ? $stream->get_version() : null;
+                    $stream->install->install($version);
+                }
+                if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $streamTable)) !== $streamTable
+                    && method_exists($stream->install, 'create_tables')) {
+                    $stream->install->create_tables();
+                }
+            }
+        }
+    }
 
-            break;
+    // Load MCP adapter before gds-mcp so McpAdapter hooks wp_abilities_api_init
+    // before any abilities registry call happens. When Composer already
+    // autoloads WP\MCP\Plugin (e.g. a Bedrock site), boot it directly instead
+    // of requiring mcp-adapter.php whose bundled-vendor autoloader check fails.
+    if (class_exists(Plugin::class)) {
+        Plugin::instance();
+    } else {
+        $mcpAdapterPaths = [
+            dirname(__DIR__).'/vendor/wordpress/mcp-adapter/mcp-adapter.php',
+            dirname(__DIR__, 5).'/vendor/wordpress/mcp-adapter/mcp-adapter.php',
+            $pluginsDir.'/trunk/mcp-adapter.php',                  // wp-env GitHub trunk zip
+            $pluginsDir.'/mcp-adapter-trunk/mcp-adapter.php',   // wp-env GitHub zip (alt)
+            gds_mcp_plugin_file('mcp-adapter/mcp-adapter.php') ?? '', // CI by slug, wp-env by wp.org zip
+        ];
+        foreach ($mcpAdapterPaths as $path) {
+            if (file_exists($path)) {
+                require_once $path;
+
+                break;
+            }
         }
     }
 
@@ -112,11 +154,13 @@ tests_add_filter('rest_api_init', function () {
 // Start up the WP testing environment.
 require getenv('WP_PHPUNIT__DIR').'/includes/bootstrap.php';
 
-// Fire the Abilities API init hook if it hasn't run yet.
-// wp-phpunit may not fire this automatically.
-if (function_exists('wp_register_ability') && ! did_action('wp_abilities_api_init')) {
-    do_action('wp_abilities_api_categories_init');
-    do_action('wp_abilities_api_init');
+// Initialize the Abilities API registries if they haven't run yet.
+// Calling wp_get_abilities() triggers WP_Abilities_Registry::get_instance(),
+// which initializes categories and fires wp_abilities_api_init once.
+// Firing those actions directly causes recursive double-registration when
+// the first wp_register_ability*() call initializes the singleton registry.
+if (function_exists('wp_get_abilities') && ! did_action('wp_abilities_api_init')) {
+    wp_get_abilities();
 }
 
 // Configure Polylang languages in the fresh test DB.
@@ -183,25 +227,6 @@ if (class_exists('Red_Item')) {
     // Redirection requires group 1 for creating redirects.
     if (class_exists('Red_Group') && ! Red_Group::get(1)) {
         Red_Group::create('Redirections', 1);
-    }
-}
-
-// Create Stream DB tables if the plugin is loaded. Passing the current version
-// makes Stream think tables already exist and skip creation, so pass null when
-// the table is missing.
-if (function_exists('wp_stream_get_instance')) {
-    global $wpdb;
-    $stream = wp_stream_get_instance();
-    $streamTable = $wpdb->prefix.'stream';
-    if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $streamTable)) !== $streamTable
-        && isset($stream->install)) {
-        if (method_exists($stream->install, 'install')) {
-            $stream->install->install(null);
-        }
-        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $streamTable)) !== $streamTable
-            && method_exists($stream->install, 'create_tables')) {
-            $stream->install->create_tables();
-        }
     }
 }
 
