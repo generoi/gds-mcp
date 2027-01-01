@@ -50,7 +50,6 @@ class OAuthFlowTest extends TestCase
         // The audience a bearer token proved is per-request state; tests share
         // a process, so clear it between them.
         $audience = new \ReflectionProperty(BearerAuth::class, 'audience');
-        $audience->setAccessible(true);
         $audience->setValue(null, null);
     }
 
